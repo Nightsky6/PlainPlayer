@@ -176,25 +176,65 @@ void PaintIdleScreen(HDC hdc, const RECT& rc, UINT dpi, bool preparing) {
 	s_surf.Blit(hdc, rc.left, rc.top); // 불투명 결과를 창 DC로 복사
 }
 
+// 앱 아이콘(assets/PlainPlayer.svg)과 같은 모양: 강조색 그라데이션 원 + 둥근 흰 재생 삼각형.
+// 좌표는 SVG(지름 240, 256 상자)를 반지름 R에 맞춰 비율로 옮긴 것
 void DrawLogo(ID2D1RenderTarget* rt, float cx, float cy, float R) {
+	const float k = R / 120.0f;
+	const D2D1_ELLIPSE circle = D2D1::Ellipse(D2D1::Point2F(cx, cy), R, R);
+
+	// 원: 왼쪽 위 밝게 → 오른쪽 아래 깊게
+	const D2D1_GRADIENT_STOP stops[] = {
+		{ 0.0f, Rgba(0x8DBBFF) }, { 0.5f, Rgba(color::Accent) }, { 1.0f, Rgba(0x2F6AD9) } };
+	ComPtr<ID2D1GradientStopCollection> sc;
+	rt->CreateGradientStopCollection(stops, 3, &sc);
+	ComPtr<ID2D1LinearGradientBrush> body;
+	if (sc) rt->CreateLinearGradientBrush(
+		D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx - 0.70f * R, cy - 0.80f * R),
+		                                    D2D1::Point2F(cx + 0.70f * R, cy + 0.90f * R)), sc.Get(), &body);
+	if (body) rt->FillEllipse(circle, body.Get());
+
+	// 위쪽 은은한 광택
+	const D2D1_GRADIENT_STOP gstops[] = { { 0.0f, Rgba(0xFFFFFF, 0.28f) }, { 1.0f, Rgba(0xFFFFFF, 0.0f) } };
+	ComPtr<ID2D1GradientStopCollection> gsc;
+	rt->CreateGradientStopCollection(gstops, 2, &gsc);
+	ComPtr<ID2D1RadialGradientBrush> gloss;
+	if (gsc) rt->CreateRadialGradientBrush(
+		D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx - 0.32f * R, cy - 0.64f * R), D2D1::Point2F(0, 0),
+		                                    1.6f * R, 1.6f * R), gsc.Get(), &gloss);
+	if (gloss) rt->FillEllipse(circle, gloss.Get());
+
 	ComPtr<ID2D1SolidColorBrush> br;
-	rt->CreateSolidColorBrush(Rgba(color::Accent, 0.16f), &br);
-	rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), R, R), br.Get());
-	br->SetColor(Rgba(color::Accent, 0.9f));
-	rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), R, R), br.Get(), 1.5f);
-	// 재생 삼각형 (반지름에 비례)
-	const float s = R / 34.0f;
-	ComPtr<ID2D1PathGeometry> tri;
-	D2D()->CreatePathGeometry(&tri);
-	ComPtr<ID2D1GeometrySink> sk;
-	tri->Open(&sk);
-	sk->BeginFigure(D2D1::Point2F(cx - 9 * s, cy - 14 * s), D2D1_FIGURE_BEGIN_FILLED);
-	D2D1_POINT_2F pts[2] = { { cx + 15 * s, cy }, { cx - 9 * s, cy + 14 * s } };
-	sk->AddLines(pts, 2);
-	sk->EndFigure(D2D1_FIGURE_END_CLOSED);
-	sk->Close();
-	br->SetColor(Rgba(color::Text));
-	rt->FillGeometry(tri.Get(), br.Get());
+	rt->CreateSolidColorBrush(Rgba(0xFFFFFF, 0.18f), &br);
+	if (!br) return;
+	rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), R - 1.5f * k, R - 1.5f * k), br.Get(), 3.0f * k);
+
+	// 재생 삼각형 (모서리 둥글게: 같은 색 굵은 선을 둥근 이음으로 덧그림)
+	auto triangle = [&](float dy) {
+		ComPtr<ID2D1PathGeometry> tri;
+		D2D()->CreatePathGeometry(&tri);
+		ComPtr<ID2D1GeometrySink> sk;
+		if (!tri || FAILED(tri->Open(&sk))) return tri;
+		sk->BeginFigure(D2D1::Point2F(cx - 32 * k, cy - 58 * k + dy), D2D1_FIGURE_BEGIN_FILLED);
+		const D2D1_POINT_2F pts[2] = { { cx + 58 * k, cy + dy }, { cx - 32 * k, cy + 58 * k + dy } };
+		sk->AddLines(pts, 2);
+		sk->EndFigure(D2D1_FIGURE_END_CLOSED);
+		sk->Close();
+		return tri;
+	};
+	static ComPtr<ID2D1StrokeStyle> round;
+	if (!round) D2D()->CreateStrokeStyle(D2D1::StrokeStyleProperties(
+		D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
+	// 옅은 그림자
+	if (auto sh = triangle(4.0f * k)) {
+		br->SetColor(Rgba(0x0B2A66, 0.22f));
+		rt->FillGeometry(sh.Get(), br.Get());
+		rt->DrawGeometry(sh.Get(), br.Get(), 18.0f * k, round.Get());
+	}
+	if (auto tri = triangle(0)) {
+		br->SetColor(Rgba(0xFFFFFF));
+		rt->FillGeometry(tri.Get(), br.Get());
+		rt->DrawGeometry(tri.Get(), br.Get(), 18.0f * k, round.Get());
+	}
 }
 
 DWORD WindowsBuild() {

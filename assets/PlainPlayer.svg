@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>PlainPlayer</title>
+  <defs>
+    <!-- 앱 강조색(#5B9CF6)을 중심으로 왼쪽 위는 밝게(#8DBBFF), 오른쪽 아래는 깊게 -->
+    <linearGradient id="body" x1="0.15" y1="0.1" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#8DBBFF"/>
+      <stop offset="0.5" stop-color="#5B9CF6"/>
+      <stop offset="1" stop-color="#2F6AD9"/>
+    </linearGradient>
+    <!-- 위쪽 은은한 광택 -->
+    <radialGradient id="gloss" cx="0.35" cy="0.2" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <!-- 삼각형 아래 옅은 그림자 -->
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0B2A66" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- 원 -->
+  <circle cx="128" cy="128" r="120" fill="url(#body)"/>
+  <circle cx="128" cy="128" r="120" fill="url(#gloss)"/>
+  <circle cx="128" cy="128" r="118.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3"/>
+
+  <!-- 재생 삼각형: 모서리를 둥글게, 무게중심이 원 가운데 오도록 오른쪽으로 살짝 이동 -->
+  <path d="M 96 70 L 186 128 L 96 186 Z"
+        fill="#FFFFFF" stroke="#FFFFFF" stroke-width="18" stroke-linejoin="round"
+        filter="url(#shadow)"/>
+</svg>

@@ -1547,12 +1547,15 @@ ATOM MyRegisterClass(HINSTANCE hInstance) {
     wcex.style         = CS_DBLCLKS;  // CS_HREDRAW|CS_VREDRAW 제거 — 리사이즈 시 전체 재그리기 방지
     wcex.lpfnWndProc   = WndProc;
     wcex.hInstance     = hInstance;
-    wcex.hIcon         = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_PLAINPLAYER));
+    // 아이콘은 화면 배율에 맞는 크기를 골라 읽음 (LoadIcon은 32px만 읽어 확대 → 고배율에서 흐림)
+    wcex.hIcon         = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_PLAINPLAYER), IMAGE_ICON,
+                             GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
     wcex.hCursor       = LoadCursor(nullptr, IDC_ARROW);
     wcex.hbrBackground = nullptr; // 자식 창이 전체를 덮으므로 자동 배경 지우기 불필요
     wcex.lpszMenuName  = nullptr; // 메뉴바 없음 — ⋯ 버튼·우클릭 팝업 메뉴 사용
     wcex.lpszClassName = g_szClass;
-    wcex.hIconSm       = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_SMALL));
+    wcex.hIconSm       = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_SMALL), IMAGE_ICON,
+                             GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     return RegisterClassExW(&wcex);
 }
 
