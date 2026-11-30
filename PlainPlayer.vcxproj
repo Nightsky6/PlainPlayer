@@ -71,7 +71,9 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <FFmpegRoot>C:\\ffmpeg\\ffmpeg-master-latest-win64-gpl-shared</FFmpegRoot>
+    <!-- FFmpeg 위치: 환경 변수 FFMPEG_ROOT 또는 msbuild /p:FFmpegRoot=경로 로 바꿀 수 있음 -->
+    <FFmpegRoot Condition="'$(FFmpegRoot)' == '' and '$(FFMPEG_ROOT)' != ''">$(FFMPEG_ROOT)</FFmpegRoot>
+    <FFmpegRoot Condition="'$(FFmpegRoot)' == ''">C:\ffmpeg\ffmpeg-master-latest-win64-gpl-shared</FFmpegRoot>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
