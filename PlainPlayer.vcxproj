@@ -186,6 +186,7 @@
     <ClInclude Include="UiGfx.h" />
     <ClInclude Include="ControlBar.h" />
     <ClInclude Include="Osd.h" />
+    <ClInclude Include="InfoDialogs.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="AudioPlayer.cpp" />
@@ -197,6 +198,7 @@
     <ClCompile Include="UiGfx.cpp" />
     <ClCompile Include="ControlBar.cpp" />
     <ClCompile Include="Osd.cpp" />
+    <ClCompile Include="InfoDialogs.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="PlainPlayer.rc" />

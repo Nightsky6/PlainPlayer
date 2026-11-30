@@ -7,6 +7,7 @@
 #include "ControlBar.h"
 #include "Osd.h"
 #include "UiGfx.h"
+#include "InfoDialogs.h"
 #include <commdlg.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -43,6 +44,7 @@
 #define ID_MENU_SPEED_BASE 420   // 재생 속도 메뉴 (420 ~ 427)
 #define ID_MENU_SPEED_SLOWER 430 // 재생 속도 −0.1
 #define ID_MENU_SPEED_FASTER 431 // 재생 속도 +0.1
+#define ID_MENU_SHORTCUTS    440 // 단축키 목록
 #define WM_UPDATE_UI    (WM_USER + 1)
 #define WM_UPDATE_SUB   (WM_USER + 2)  // 자막 갱신
 
@@ -502,7 +504,8 @@ static void ShowMainMenu(HWND hWnd, POINT screenPt, bool fromBar) {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_fullscreen ? MF_CHECKED : 0), ID_BTN_FULLSCREEN, L"전체 화면\tF");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_ABOUT, L"정보 · 단축키");
+    AppendMenuW(m, MF_STRING, ID_MENU_SHORTCUTS, L"단축키\tF1");
+    AppendMenuW(m, MF_STRING, IDM_ABOUT, L"정보");
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"끝내기");
 
     g_menuOpen = true;
@@ -863,22 +866,11 @@ LRESULT CALLBACK VideoWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 // ──────────────────────────────────────────────
 // 어두운 테마
 // ──────────────────────────────────────────────
-static DWORD WindowsBuild() {
-    using RtlGetVersion_t = LONG (WINAPI*)(OSVERSIONINFOW*);
-    static DWORD build = 0;
-    if (!build) {
-        OSVERSIONINFOW vi{ sizeof(vi) };
-        if (auto fn = (RtlGetVersion_t)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"))
-            if (fn(&vi) == 0) build = vi.dwBuildNumber;
-    }
-    return build;
-}
-
 // 팝업 메뉴를 어둡게: Windows가 공식 API로 제공하지 않아, 탐색기·메모장 등이 쓰는
 // uxtheme의 비공개 함수(서수 135 SetPreferredAppMode, 136 FlushMenuThemes)를 사용.
 // Windows 10 1903(빌드 18362) 이상에서만 시도하고, 실패하면 밝은 메뉴로 남는다.
 static void EnableDarkMenus() {
-    if (WindowsBuild() < 18362) return;
+    if (ui::WindowsBuild() < 18362) return;
     HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!ux) return;
     using SetPreferredAppMode_t = int (WINAPI*)(int);
@@ -889,17 +881,6 @@ static void EnableDarkMenus() {
     if (flush) flush();
 }
 
-// 제목 표시줄을 어둡게 (Windows 10 2004+ 공식 속성, Windows 11은 색까지 지정)
-static void ApplyDarkTitleBar(HWND hWnd) {
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hWnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-    if (WindowsBuild() >= 22000) {
-        COLORREF caption = RGB(14, 14, 16), text = RGB(225, 228, 235);
-        DwmSetWindowAttribute(hWnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
-        DwmSetWindowAttribute(hWnd, 36 /* DWMWA_TEXT_COLOR */, &text, sizeof(text));
-    }
-}
-
 // ──────────────────────────────────────────────
 // 메인 창 프로시저
 // ──────────────────────────────────────────────
@@ -907,7 +888,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
     switch (message) {
     case WM_CREATE: {
         g_hMain = hWnd;
-        ApplyDarkTitleBar(hWnd);
+        ui::ApplyDarkTitleBar(hWnd);
 
         INITCOMMONCONTROLSEX icce{ sizeof(icce), ICC_WIN95_CLASSES };
         InitCommonControlsEx(&icce);
@@ -1057,22 +1038,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             PushBarState();
             NoteActivity();   // 정지하면 다시 재생할 수 있게 컨트롤바 표시
         } else if (id == IDM_ABOUT) {
-            MessageBoxW(hWnd,
-                L"PlainPlayer\nFFmpeg + D3D11 + WASAPI + WinAPI\n\n"
-                L"Space\t재생 / 일시정지\n"
-                L"← →\t5초 이동  (Shift: 챕터 이동)\n"
-                L"↑ ↓ · 휠\t볼륨\n"
-                L"M\t음소거\n"
-                L"[ ]  < >\t재생 속도 한 단계 느리게 / 빠르게\n"
-                L"X / C\t0.1배씩 느리게 / 빠르게\n"
-                L"Z · Backspace\t보통 속도 (1.0x)로\n"
-                L", .\t프레임 단위 이동 (일시정지 중)\n"
-                L"A / B\t구간 반복 시작점 / 끝점\n"
-                L"V\t자막 켜기·끄기\n"
-                L"G / H\t자막 싱크 앞당김 / 늦춤 (Shift+H: 초기화)\n"
-                L"F · Enter · 더블클릭\t전체 화면\n"
-                L"Ctrl+O\t열기       Ctrl+S\t화면 캡처",
-                L"정보 · 단축키", MB_OK);
+            // 실제로 링크된 FFmpeg 버전 (av_version_info는 ASCII)
+            const char* v = av_version_info();
+            ui::ShowAboutDialog(hWnd, std::wstring(v, v + strlen(v)));
+        } else if (id == ID_MENU_SHORTCUTS) {
+            ui::ShowShortcutsDialog(hWnd);
         } else if (id >= IDM_RECENT_BASE && id < IDM_RECENT_BASE + MRU_MAX) {
             int idx = id - IDM_RECENT_BASE;
             if (idx < (int)g_mruList.size())
@@ -1289,6 +1259,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         else if ((wParam == 'X' || wParam == 'C') && HasMedia()) {
             // X / C (팟플레이어): 0.1배씩 느리게 / 빠르게
             ApplySpeed(g_speed + (wParam == 'C' ? SPEED_FINE_STEP : -SPEED_FINE_STEP));
+        }
+        else if (wParam == VK_F1 || (wParam == VK_OEM_2 && shift)) {
+            // F1 · ? : 단축키 목록
+            PostMessage(hWnd, WM_COMMAND, ID_MENU_SHORTCUTS, 0);
         }
         else if (wParam == 'H') {
             // H: 자막 0.1초 늦춤 (Shift+H: 싱크 초기화)

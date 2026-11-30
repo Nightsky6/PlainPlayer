@@ -3,8 +3,11 @@
 #include <cmath>
 #include <algorithm>
 
+#include <dwmapi.h>
+
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 namespace ui {
 
@@ -157,23 +160,9 @@ void PaintIdleScreen(HDC hdc, const RECT& rc, UINT dpi, bool preparing) {
 		const wchar_t* t = L"재생 준비 중";
 		rt->DrawText(t, (UINT32)wcslen(t), f.Get(), D2D1::RectF(0, cy + 30, W, cy + 60), br.Get());
 	} else {
-		// 로고: 원 + 재생 삼각형
 		const float R = 34;
-		br->SetColor(Rgba(color::Accent, 0.16f));
-		rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), R, R), br.Get());
-		br->SetColor(Rgba(color::Accent, 0.9f));
-		rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), R, R), br.Get(), 1.5f);
-		ComPtr<ID2D1PathGeometry> tri;
-		D2D()->CreatePathGeometry(&tri);
-		ComPtr<ID2D1GeometrySink> sk;
-		tri->Open(&sk);
-		sk->BeginFigure(D2D1::Point2F(cx - 9, cy - 14), D2D1_FIGURE_BEGIN_FILLED);
-		D2D1_POINT_2F pts[2] = { { cx + 15, cy }, { cx - 9, cy + 14 } };
-		sk->AddLines(pts, 2);
-		sk->EndFigure(D2D1_FIGURE_END_CLOSED);
-		sk->Close();
+		DrawLogo(rt, cx, cy, R);
 		br->SetColor(Rgba(color::Text));
-		rt->FillGeometry(tri.Get(), br.Get());
 
 		auto title = MakeFont(22, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
 		auto hint  = MakeFont(14, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -185,6 +174,48 @@ void PaintIdleScreen(HDC hdc, const RECT& rc, UINT dpi, bool preparing) {
 	}
 	s_surf.End();
 	s_surf.Blit(hdc, rc.left, rc.top); // 불투명 결과를 창 DC로 복사
+}
+
+void DrawLogo(ID2D1RenderTarget* rt, float cx, float cy, float R) {
+	ComPtr<ID2D1SolidColorBrush> br;
+	rt->CreateSolidColorBrush(Rgba(color::Accent, 0.16f), &br);
+	rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), R, R), br.Get());
+	br->SetColor(Rgba(color::Accent, 0.9f));
+	rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), R, R), br.Get(), 1.5f);
+	// 재생 삼각형 (반지름에 비례)
+	const float s = R / 34.0f;
+	ComPtr<ID2D1PathGeometry> tri;
+	D2D()->CreatePathGeometry(&tri);
+	ComPtr<ID2D1GeometrySink> sk;
+	tri->Open(&sk);
+	sk->BeginFigure(D2D1::Point2F(cx - 9 * s, cy - 14 * s), D2D1_FIGURE_BEGIN_FILLED);
+	D2D1_POINT_2F pts[2] = { { cx + 15 * s, cy }, { cx - 9 * s, cy + 14 * s } };
+	sk->AddLines(pts, 2);
+	sk->EndFigure(D2D1_FIGURE_END_CLOSED);
+	sk->Close();
+	br->SetColor(Rgba(color::Text));
+	rt->FillGeometry(tri.Get(), br.Get());
+}
+
+DWORD WindowsBuild() {
+	using RtlGetVersion_t = LONG (WINAPI*)(OSVERSIONINFOW*);
+	static DWORD build = 0;
+	if (!build) {
+		OSVERSIONINFOW vi{ sizeof(vi) };
+		if (auto fn = (RtlGetVersion_t)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"))
+			if (fn(&vi) == 0) build = vi.dwBuildNumber;
+	}
+	return build;
+}
+
+void ApplyDarkTitleBar(HWND hwnd) {
+	BOOL dark = TRUE;
+	DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+	if (WindowsBuild() >= 22000) {
+		COLORREF caption = RGB(14, 14, 16), text = RGB(225, 228, 235);
+		DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
+		DwmSetWindowAttribute(hwnd, 36 /* DWMWA_TEXT_COLOR */, &text, sizeof(text));
+	}
 }
 
 } // namespace ui

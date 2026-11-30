@@ -74,6 +74,14 @@ inline int   Px(float dip, UINT dpi) { return (int)(dip * dpi / 96.0f + 0.5f); }
 // 파일이 열려 있지 않을 때의 안내 화면 / 재생 준비 중 화면 (GDI DC에 그림)
 void PaintIdleScreen(HDC hdc, const RECT& rc, UINT dpi, bool preparing);
 
+// 앱 로고 (강조색 원 + 재생 삼각형). 안내 화면·정보 창 공용
+void DrawLogo(ID2D1RenderTarget* rt, float cx, float cy, float radius);
+
+// Windows 빌드 번호 (기능 지원 여부 판단용)
+DWORD WindowsBuild();
+// 제목 표시줄을 어둡게 (Windows 10 2004+ 공식 속성, Windows 11은 색까지 지정)
+void ApplyDarkTitleBar(HWND hwnd);
+
 // 시간 표시 (1:02:03 / 02:03)
 std::wstring FormatTime(double sec);
 

@@ -51,6 +51,9 @@
     <ClInclude Include="Osd.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="InfoDialogs.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="PlainPlayer.cpp">
@@ -78,6 +81,9 @@
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="Osd.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="InfoDialogs.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
   </ItemGroup>
