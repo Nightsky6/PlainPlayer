@@ -251,6 +251,7 @@ bool Player::open(const std::wstring& filePath, HWND videoHwnd) {
 	m_seekTarget.store(0.0);
 	m_audioTrimTarget.store(0.0);
 	m_dynScenePeak.store(0.f);   // 이전 파일의 HDR10+ 장면 값이 남지 않도록
+	m_holdAudio.store(false);
 
 	m_decoder.startDecoding();
 	if (m_decoder.hasAudio()) startAudioFeed(); // 오디오 장치가 없어도 큐는 비워야 디코더가 막히지 않음
@@ -300,7 +301,8 @@ void Player::play() {
 	m_state = PlayerState::Playing;
 	// needPrebuffer 상태면 videoLoop의 프리버퍼 완료 후 audio.play() 호출
 	// → WASAPI 시작 전에 링 버퍼를 채워 무음 프레임이 padding을 부풀리지 않도록 함
-	if (!m_needPrebuffer) {
+	// seek 직후(m_holdAudio)면 영상 첫 프레임이 준비된 뒤 videoLoop가 소리를 시작한다
+	if (!m_needPrebuffer && !m_holdAudio) {
 		m_audio.play();
 	}
 
@@ -319,6 +321,7 @@ void Player::pause() {
 void Player::stop() {
 	m_state = PlayerState::Stopped;
 	m_videoRunning = false;
+	m_holdAudio.store(false);
 	m_audio.pause();
 	stopAudioFeed();
 	m_decoder.stopDecoding();
@@ -381,7 +384,10 @@ void Player::seek(double seconds) {
 	// 피더 스레드가 이미 꺼낸 stale 프레임이 링버퍼에 들어가지 않는다.
 	m_decoder.seek(seconds);
 	if (m_audioReady) {
-		m_audio.flushBuffers();       // 링버퍼 + 장치 버퍼 (재생 중이면 즉시 재시작)
+		// 영상 첫 프레임이 준비될 때까지 소리를 멈춰 둔다 (videoLoop의 프리버퍼 완료 시 재개)
+		m_holdAudio.store(true);
+		m_audio.pause();
+		m_audio.flushBuffers();        // 링버퍼 + 장치 버퍼 비움 (멈춘 상태라 재시작하지 않음)
 		m_audio.resetClockTo(seconds); // 새 데이터가 나갈 때까지 클럭을 목표 위치에 고정
 	}
 	m_videoClock.store(seconds);
@@ -508,7 +514,7 @@ void Player::videoLoop() {
 		if (m_seekFastPrebuffer.exchange(false)) {
 			constexpr int    kMinVideoFrames = 1;
 			constexpr double kMinAudioSec    = 0.04;
-			constexpr int    kMaxWaitMs      = 300;
+			constexpr int    kMaxWaitMs      = 2000; // 키프레임 간격이 긴 파일 대비
 			constexpr int    kStepMs         = 4;
 			for (int waited = 0; waited < kMaxWaitMs && m_videoRunning; waited += kStepMs) {
 				bool vReady = m_decoder.videoQueue().size() >= kMinVideoFrames;
@@ -522,6 +528,9 @@ void Player::videoLoop() {
 			m_videoClockBasePos.store(target);
 			m_videoClockBaseNs.store(steady_clock::now().time_since_epoch().count());
 			m_videoClock.store(target);
+			// 영상 클럭을 맞춘 바로 이 시점에 소리도 시작 → 둘이 같은 위치에서 출발
+			if (m_holdAudio.exchange(false) && m_audioReady && m_state == PlayerState::Playing)
+				m_audio.play();
 			consecutiveDrops = 0;
 			if (m_callbacksEnabled.load() && onPrebufferDone) onPrebufferDone();
 		}
@@ -549,6 +558,7 @@ void Player::videoLoop() {
 				m_videoClockBasePos.store(target);
 				m_videoClockBaseNs.store(steady_clock::now().time_since_epoch().count());
 				m_videoClock.store(target);
+				m_holdAudio.store(false);
 				if (m_state == PlayerState::Playing) m_audio.play();
 			}
 			consecutiveDrops = 0;

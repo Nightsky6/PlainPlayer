@@ -103,6 +103,10 @@ private:
 	bool m_audioReady    = false; // AudioPlayer::init() 성공 여부
 	std::atomic<bool> m_needPrebuffer{ false }; // open() 후 최초 재생 프리버퍼
 	std::atomic<bool> m_seekFastPrebuffer{ false };    // seek 후 빠른 재개 (WASAPI 유지)
+	// seek(배속 변경 포함) 후 영상 첫 프레임이 준비될 때까지 소리를 멈춰 둠.
+	// 오디오는 금방 디코딩되지만 영상은 앞 키프레임부터 디코딩해야 해서 늦게 준비된다.
+	// 소리를 먼저 내보내면 배속 중(영상이 소프트웨어 클럭을 따름)에 그만큼 싱크가 어긋난다.
+	std::atomic<bool> m_holdAudio{ false };
 
 	std::atomic<bool> m_seekPending{ false };
 	std::atomic<double> m_seekTarget{ 0.0 };  // 마지막 seek 목표 (오디오 프리롤 필터용)
