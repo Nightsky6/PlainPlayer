@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="PlainPlayer.vcxproj" Id="9e348edb-5ca1-41d4-9fa1-41b44fe8bd1a" />
+</Solution>
