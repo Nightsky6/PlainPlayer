@@ -698,10 +698,19 @@ void Player::videoLoop() {
 				if (vf.pts - clock <= 0.0005) break;
 				waitSec = (vf.pts - clock) / spd;
 			}
-		} else if (diff < -std::min(0.150 * spd, 0.500)) {
-			// 비디오가 너무 늦으면 드랍
-			// 단, 연속 3회 초과 드랍 시 강제 렌더링 (저사양 환경에서의 과도한 드랍 방지)
-			if (consecutiveDrops < 3) {
+		} else {
+			// 늦은 프레임 버리기
+			// · 1배속 이하: 배속 비례 150ms(최대 0.5초)까지는 그대로 그려 따라잡는다
+			//   (잠깐 늦은 것만으로 프레임을 버리면 오히려 끊겨 보임)
+			// · 1배속 초과: 초당 프레임이 화면 주사율을 넘을 수 있다 (예: 60fps × 4배 = 240장/초,
+			//   화면은 60장/초). 모든 프레임을 그리면 Present의 vsync 대기로 영상이 소리보다
+			//   계속 뒤처지므로, 다음 프레임의 표시 시각이 이미 지났으면(한 프레임 이상 늦음) 버린다.
+			const double dropAfter = (spd > 1.0 + 1e-6) ? m_frameDuration
+			                                            : std::min(0.150 * spd, 0.500);
+			// 연속으로 너무 많이 버리면 화면이 멈춰 보이므로 가끔은 강제로 그린다
+			// (배속이 높을수록 정상적으로 버려야 하는 프레임 수가 늘어나므로 한도도 비례)
+			const int maxDrops = std::max(3, (int)std::ceil(spd * 4.0));
+			if (diff < -dropAfter && consecutiveDrops < maxDrops) {
 				consecutiveDrops++;
 				continue;
 			}

@@ -40,7 +40,7 @@
 #define ID_BTN_AB          209   // 구간 반복: 시작점 → 끝점 → 해제 순환
 #define ID_BTN_FULLSCREEN  210
 #define ID_BTN_MORE        211
-#define ID_MENU_SPEED_BASE 420   // 재생 속도 메뉴 (420 ~ 425)
+#define ID_MENU_SPEED_BASE 420   // 재생 속도 메뉴 (420 ~ 427)
 #define ID_MENU_SPEED_SLOWER 430 // 재생 속도 −0.1
 #define ID_MENU_SPEED_FASTER 431 // 재생 속도 +0.1
 #define WM_UPDATE_UI    (WM_USER + 1)
@@ -98,10 +98,10 @@ static double g_abB      = -1.0;   // B 마커 (초), -1 = 미설정
 static bool   g_abActive = false;  // A·B 모두 설정됐을 때 true
 
 // 재생 속도 단계
-static const double SPEED_STEPS[] = { 0.5, 0.75, 1.0, 1.25, 1.5, 2.0 };
-static const int    SPEED_COUNT   = 6;
+static const double SPEED_STEPS[] = { 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0 };
+static const int    SPEED_COUNT   = 8;
 static const double SPEED_MIN       = 0.5;  // 측정으로 검증한 범위
-static const double SPEED_MAX       = 2.0;
+static const double SPEED_MAX       = 4.0;  // 일반 PC 플레이어(팟플레이어·VLC) 수준
 static const double SPEED_FINE_STEP = 0.1;  // X / C: 0.1배씩 (팟플레이어 방식)
 static double       g_speed         = 1.0;  // 현재 배속 (단계 사이 값도 가능)
 
