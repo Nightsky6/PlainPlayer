@@ -46,6 +46,7 @@
 #define ID_MENU_SPEED_SLOWER 430 // 재생 속도 −0.1
 #define ID_MENU_SPEED_FASTER 431 // 재생 속도 +0.1
 #define ID_MENU_SHORTCUTS    440 // 단축키 목록
+#define ID_MENU_LICENSE      441 // 라이선스
 #define WM_UPDATE_UI    (WM_USER + 1)
 #define WM_UPDATE_SUB   (WM_USER + 2)  // 자막 갱신
 #define WM_SUBS_LOADED  (WM_USER + 3)  // 내장 자막 읽기 결과 (wParam=세대 번호, lParam=new std::vector<SubtitleEntry>* — 받는 쪽이 해제)
@@ -608,6 +609,12 @@ static double ResumePosLoad(const std::wstring& path) {
 }
 
 // ──────────────────────────────────────────────
+// 실제로 연결된 FFmpeg 빌드 정보 (정보·라이선스 창용, 모두 ASCII 문자열)
+static ui::FfmpegInfo LinkedFfmpegInfo() {
+    auto w = [](const char* s) { return s ? std::wstring(s, s + strlen(s)) : std::wstring(); };
+    return { w(av_version_info()), w(avutil_license()), w(avcodec_configuration()) };
+}
+
 // 메뉴 (⋯ 버튼 · 우클릭) — 메뉴바 대신 팝업으로
 // ──────────────────────────────────────────────
 static void ShowMainMenu(HWND hWnd, POINT screenPt, bool fromBar) {
@@ -688,6 +695,7 @@ static void ShowMainMenu(HWND hWnd, POINT screenPt, bool fromBar) {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_MENU_SHORTCUTS, L"단축키\tF1");
     AppendMenuW(m, MF_STRING, IDM_ABOUT, L"정보");
+    AppendMenuW(m, MF_STRING, ID_MENU_LICENSE, L"라이선스");
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"끝내기");
 
     g_menuOpen = true;
@@ -1232,9 +1240,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             PushBarState();
             NoteActivity();   // 정지하면 다시 재생할 수 있게 컨트롤바 표시
         } else if (id == IDM_ABOUT) {
-            // 실제로 링크된 FFmpeg 버전 (av_version_info는 ASCII)
-            const char* v = av_version_info();
-            ui::ShowAboutDialog(hWnd, std::wstring(v, v + strlen(v)));
+            ui::ShowAboutDialog(hWnd, LinkedFfmpegInfo());
+        } else if (id == ID_MENU_LICENSE) {
+            ui::ShowLicenseDialog(hWnd, LinkedFfmpegInfo());
         } else if (id == ID_MENU_SHORTCUTS) {
             ui::ShowShortcutsDialog(hWnd);
         } else if (id >= IDM_RECENT_BASE && id < IDM_RECENT_BASE + MRU_MAX) {

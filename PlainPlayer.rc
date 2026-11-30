@@ -30,6 +30,9 @@ LANGUAGE 18, 1
 IDI_PLAINPLAYER       ICON         "PlainPlayer.ico"
 IDI_SMALL               ICON         "small.ico"
 
+// 라이선스 창에 보여 줄 GNU GPL v3 전문 (저장소 루트의 LICENSE)
+IDR_LICENSE_GPL         RCDATA       "LICENSE"
+
 /////////////////////////////////////////////////////////////////////////////
 //
 // 액셀러레이터 키

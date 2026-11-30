@@ -24,6 +24,7 @@
 #define IDI_SMALL				108
 #define IDC_PLAINPLAYER			109
 #define IDM_CAPTURE				110
+#define IDR_LICENSE_GPL			140   // RCDATA: GPL v3 전문
 #define ID_MENU_SUB_OPEN        301   
 #define ID_MENU_SUB_TOGGLE      302   
 #define ID_BTN_A                303
