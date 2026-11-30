@@ -567,8 +567,14 @@ std::vector<Block> LicenseBlocks(const FfmpegInfo& ff) {
 	b.push_back({ Blk::Heading, L"참고한 공개 자료" });
 	b.push_back({ Blk::Body,
 		L"•  HDR 톤 매핑: ITU-R BT.2390 (EETF)\n"
-		L"•  HDR10+ 동적 메타데이터: SMPTE ST 2094-40\n"
-		L"•  Dolby Vision 프로파일 5 재구성: libplacebo (LGPL 2.1 이상)의 공개 구현을 참고해 새로 작성" });
+		L"•  장면별 동적 HDR 메타데이터 (HDR10+ 형식): SMPTE ST 2094-40\n"
+		L"•  단일 레이어 IPT 방식 HDR (Dolby Vision 프로파일 5) 색 재구성: libplacebo (LGPL 2.1 이상)의 공개 구현을 참고해 새로 작성" });
+	b.push_back({ Blk::Rule, L"" });
+
+	b.push_back({ Blk::Heading, L"상표" });
+	b.push_back({ Blk::Body, L"Dolby, Dolby Vision은 Dolby Laboratories, Inc.의 상표이며, HDR10+는 HDR10+ Technologies, LLC의 "
+		L"상표입니다. 이 이름들은 PlainPlayer가 재생할 수 있는 영상 형식을 설명하기 위해서만 사용합니다. "
+		L"PlainPlayer는 이 회사들과 관련이 없으며, 이 회사들의 인증이나 보증을 받은 제품이 아닙니다." });
 	b.push_back({ Blk::Rule, L"" });
 
 	b.push_back({ Blk::Heading, L"GNU General Public License 버전 3 전문" });
@@ -706,8 +712,8 @@ void ShowAboutDialog(HWND owner, const FfmpegInfo& ff) {
 
 		// 지원 기능: 강조색 테두리 알약 모양으로 두 줄
 		const std::vector<std::vector<std::wstring>> lines = {
-			{ L"HDR10", L"HDR10+", L"Dolby Vision 5" },
-			{ L"HDR 모니터 출력", L"최대 4배속" },
+			{ L"HDR 재생", L"HDR 모니터 출력", L"장면별 밝기 보정" },
+			{ L"그림 자막", L"최대 4배속" },
 		};
 		float y = 206;
 		for (const auto& line : lines) {
