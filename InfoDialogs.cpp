@@ -243,6 +243,7 @@ const std::vector<KeySection>& RightColumn() {
 	static const std::vector<KeySection> s = {
 		{ L"자막", {
 			{ { L"V" },                            L"자막 켜기 / 끄기" },
+			{ { L"L" },                            L"다음 자막 트랙" },
 			{ { L"G" },                            L"0.1초 앞당기기" },
 			{ { L"H" },                            L"0.1초 늦추기" },
 			{ { L"Shift", L"+", L"H" },            L"싱크 초기화" },

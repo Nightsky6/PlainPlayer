@@ -28,6 +28,17 @@ extern "C" {
 }
 
 // 챕터 정보
+// 내장 자막 트랙 정보 (메뉴 표시·자동 선택용)
+struct SubtitleTrackInfo {
+	int          streamIndex = -1;
+	std::wstring language;      // 언어 코드 (kor, eng …). 없으면 빈 문자열
+	std::wstring title;         // 트랙 제목 태그
+	std::wstring codec;         // 형식 이름 (SRT, ASS, PGS …)
+	bool         isText    = true;   // 텍스트 자막인지 (false = 그림 자막: 지원 안 함)
+	bool         isDefault = false;  // 파일에서 "기본" 트랙으로 표시됨
+	bool         isForced  = false;  // "강제" 자막 (외국어 대사 부분만)
+};
+
 struct ChapterInfo {
 	double startSec = 0.0;   // 챕터 시작 시간 (초)
 	double endSec   = 0.0;   // 챕터 종료 시간 (초)
@@ -194,6 +205,7 @@ public:
 	double frameDuration() const { return m_frameDuration; }
 	// 내장 자막 스트림 정보
 	int    subtitleStreamCount() const { return (int)m_subtitleStreamIndices.size(); }
+	const std::vector<SubtitleTrackInfo>& subtitleTracks() const { return m_subtitleTracks; }
 	int    subtitleStreamIndex(int track = 0) const {
 		if (track < 0 || track >= (int)m_subtitleStreamIndices.size()) return -1;
 		return m_subtitleStreamIndices[track];
@@ -252,6 +264,7 @@ private:
 	int m_videoStreamIdx = -1;
 	int m_audioStreamIdx = -1;
 	std::vector<int>         m_subtitleStreamIndices; // 내장 자막 스트림 인덱스 목록
+	std::vector<SubtitleTrackInfo> m_subtitleTracks;   // 〃 트랙 정보 (같은 순서)
 	std::vector<ChapterInfo> m_chapters;              // 챕터 목록
 
 	double m_duration        = 0.0;

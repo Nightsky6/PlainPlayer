@@ -53,6 +53,10 @@
 // 자막 메뉴 ID
 #define ID_MENU_SUB_OPEN   301
 #define ID_MENU_SUB_TOGGLE 302
+#define ID_MENU_SUB_NEXT   305   // 다음 자막 트랙 (L)
+#define ID_MENU_SUB_EXT    306   // 불러온 외부 자막 파일
+#define ID_MENU_SUB_TRACK_BASE 320   // 내장 자막 트랙 (320 ~ 383)
+#define SUB_TRACK_MAX      64
 
 // ──────────────────────────────────────────────
 // 전역 변수
@@ -96,6 +100,9 @@ static int          g_subFontPx = 32;      // 자막 글자 크기 (px)
 static std::thread       g_subThread;
 static std::atomic<bool> g_subCancel{ false };
 static std::atomic<int>  g_subGen{ 0 };      // 파일을 바꾸면 증가 → 이전 파일의 늦은 결과는 버림
+// 지금 쓰는 자막: 내장 트랙 번호(0~) 또는 외부 파일(-1). 둘 다 없으면 -2
+static int          g_subTrack   = -2;
+static std::wstring g_subExtPath;           // 이 영상에 불러온 외부 자막 파일 (없으면 빈 문자열)
 
 // 챕터 정보
 static std::vector<ChapterInfo> g_chapters;
@@ -392,17 +399,17 @@ static void StopEmbeddedSubtitleLoad() {
     g_subCancel.store(false);
 }
 
-// 내장 자막(첫 번째 트랙)을 백그라운드에서 읽기 시작. 읽는 도중에도 1.5초마다 중간 결과를 보내
+// 내장 자막 track번째를 백그라운드에서 읽기 시작. 읽는 도중에도 1.5초마다 중간 결과를 보내
 // 영상 앞부분 자막은 전체 스캔이 끝나기 전에 바로 보이게 한다.
-static void StartEmbeddedSubtitleLoad(HWND hWnd, const std::wstring& videoPath) {
+static void StartEmbeddedSubtitleLoad(HWND hWnd, const std::wstring& videoPath, int track) {
     StopEmbeddedSubtitleLoad();
     const int gen = g_subGen.load();
-    g_subThread = std::thread([hWnd, videoPath, gen]() {
+    g_subThread = std::thread([hWnd, videoPath, gen, track]() {
         auto post = [&](const std::vector<SubtitleEntry>& v) {
             auto* copy = new std::vector<SubtitleEntry>(v);
             if (!PostMessage(hWnd, WM_SUBS_LOADED, (WPARAM)gen, (LPARAM)copy)) delete copy;
         };
-        std::vector<SubtitleEntry> all = ParseEmbeddedFile(videoPath, 0, g_subCancel, post);
+        std::vector<SubtitleEntry> all = ParseEmbeddedFile(videoPath, track, g_subCancel, post);
         if (!g_subCancel.load()) post(all);
     });
 }
@@ -421,9 +428,112 @@ static void LoadExternalSubtitle(const std::wstring& path) {
     g_subtitles  = std::move(subs);
     g_subCurrent = L"\x1";
     g_subEnabled = true;
+    g_subTrack   = -1;
+    g_subExtPath = path;
     if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
     g_osd.Show(L"자막 불러옴  ·  " + name);
     PushBarState();
+}
+
+// 언어 코드 → 표시 이름
+static std::wstring LanguageName(const std::wstring& code) {
+    std::wstring c = code;
+    for (auto& ch : c) ch = (wchar_t)towlower(ch);
+    static const struct { const wchar_t* codes; const wchar_t* name; } table[] = {
+        { L"|kor|ko|", L"한국어" }, { L"|eng|en|", L"영어" }, { L"|jpn|ja|", L"일본어" },
+        { L"|chi|zho|zh|", L"중국어" }, { L"|fre|fra|fr|", L"프랑스어" }, { L"|ger|deu|de|", L"독일어" },
+        { L"|spa|es|", L"스페인어" }, { L"|ita|it|", L"이탈리아어" }, { L"|rus|ru|", L"러시아어" },
+        { L"|por|pt|", L"포르투갈어" }, { L"|tha|th|", L"태국어" }, { L"|vie|vi|", L"베트남어" },
+    };
+    if (c.empty()) return {};
+    const std::wstring key = L"|" + c + L"|";
+    for (const auto& t : table) if (wcsstr(t.codes, key.c_str())) return t.name;
+    return code;
+}
+
+// 내장 트랙 표시 이름: "한국어 · 제목 (SRT)"
+static std::wstring TrackLabel(int track) {
+    const auto& tracks = g_player.subtitleTracks();
+    if (track < 0 || track >= (int)tracks.size()) return {};
+    const SubtitleTrackInfo& t = tracks[track];
+    std::wstring s = LanguageName(t.language);
+    if (!t.title.empty() && t.title != s) s += (s.empty() ? L"" : L"  ·  ") + t.title;
+    if (s.empty()) s = L"트랙 " + std::to_wstring(track + 1);
+    s += L"  (" + t.codec;
+    if (t.isForced) s += L", 강제";
+    s += L")";
+    return s;
+}
+
+// 자동으로 고를 내장 트랙: 한국어 텍스트 → "기본" 표시 텍스트 → 첫 텍스트 트랙 (강제 자막은 뒤로)
+static int PickDefaultTrack() {
+    const auto& tracks = g_player.subtitleTracks();
+    auto isKo = [](const std::wstring& l) { return l == L"kor" || l == L"ko" || l == L"ko-KR"; };
+    for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < (int)tracks.size(); i++) {
+            const auto& t = tracks[i];
+            if (!t.isText || t.isForced) continue;
+            if (pass == 0 && isKo(t.language)) return i;
+            if (pass == 1 && t.isDefault) return i;
+            if (pass == 2) return i;
+        }
+    for (int i = 0; i < (int)tracks.size(); i++) if (tracks[i].isText) return i;   // 강제 자막뿐이면
+    return -2;
+}
+
+// 내장 트랙으로 바꾸기
+static void SelectEmbeddedTrack(HWND hWnd, int track, bool announce) {
+    const auto& tracks = g_player.subtitleTracks();
+    if (track < 0 || track >= (int)tracks.size() || !tracks[track].isText) return;
+    StopEmbeddedSubtitleLoad();
+    g_subtitles.clear();
+    g_subCurrent = L"\x1";
+    g_subTrack   = track;
+    g_subEnabled = true;
+    if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
+    StartEmbeddedSubtitleLoad(hWnd, g_currentPath, track);
+    if (announce) g_osd.Show(L"자막  ·  " + TrackLabel(track));
+    PushBarState();
+}
+
+// 다음 자막으로 순환: 내장 텍스트 트랙들 → 외부 자막 → 끄기 → 처음
+static void CycleSubtitleTrack(HWND hWnd) {
+    std::vector<int> order;
+    const auto& tracks = g_player.subtitleTracks();
+    for (int i = 0; i < (int)tracks.size() && i < SUB_TRACK_MAX; i++) if (tracks[i].isText) order.push_back(i);
+    if (!g_subExtPath.empty()) order.push_back(-1);
+    if (order.empty()) { g_osd.Show(L"자막 없음"); return; }
+    order.push_back(-3);                                     // -3 = 끄기
+    const int cur = g_subEnabled ? g_subTrack : -3;
+    size_t pos = 0;
+    for (size_t i = 0; i < order.size(); i++) if (order[i] == cur) { pos = (i + 1) % order.size(); break; }
+    const int next = order[pos];
+    if (next == -3) {
+        g_subEnabled = false;
+        g_subCurrent = L"\x1";
+        if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
+        g_osd.Show(L"자막 꺼짐");
+        PushBarState();
+    } else if (next == -1) {
+        if (g_subTrack == -1) {                              // 이미 불러온 외부 자막: 다시 켜기만
+            g_subEnabled = true;
+            g_subCurrent = L"\x1";
+            if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
+            PushBarState();
+        } else {
+            LoadExternalSubtitle(g_subExtPath);
+        }
+        std::wstring name = g_subExtPath.substr(g_subExtPath.find_last_of(L"\\/") + 1);
+        g_osd.Show(L"자막  ·  " + name);
+    } else if (next == g_subTrack) {                         // 같은 트랙을 다시 켜기
+        g_subEnabled = true;
+        g_subCurrent = L"\x1";
+        if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
+        g_osd.Show(L"자막  ·  " + TrackLabel(next));
+        PushBarState();
+    } else {
+        SelectEmbeddedTrack(hWnd, next, true);
+    }
 }
 
 // 재생 위치 저장/불러오기
@@ -520,9 +630,35 @@ static void ShowMainMenu(HWND hWnd, POINT screenPt, bool fromBar) {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
     const UINT media = HasMedia() ? 0 : MF_GRAYED;
-    AppendMenuW(m, MF_STRING | media, ID_MENU_SUB_OPEN, L"자막 파일 열기...");
-    AppendMenuW(m, MF_STRING | (g_subtitles.empty() ? MF_GRAYED : 0) | (g_subEnabled ? MF_CHECKED : 0),
-        ID_MENU_SUB_TOGGLE, L"자막 표시\tV");
+    // 자막 하위 메뉴: 표시 켜기·끄기, 트랙 목록(내장·외부), 파일 열기
+    HMENU subs = CreatePopupMenu();
+    {
+        const bool haveSource = g_subTrack != -2;
+        AppendMenuW(subs, MF_STRING | (haveSource ? 0 : MF_GRAYED) | (haveSource && g_subEnabled ? MF_CHECKED : 0),
+            ID_MENU_SUB_TOGGLE, L"자막 표시\tV");
+        AppendMenuW(subs, MF_STRING | (haveSource ? 0 : MF_GRAYED), ID_MENU_SUB_NEXT, L"다음 자막 트랙\tL");
+        AppendMenuW(subs, MF_SEPARATOR, 0, nullptr);
+        const auto& tracks = g_player.subtitleTracks();
+        int checkedId = 0;
+        for (int i = 0; i < (int)tracks.size() && i < SUB_TRACK_MAX; i++) {
+            std::wstring label = L"내장 " + std::to_wstring(i + 1) + L":  " + TrackLabel(i);
+            if (!tracks[i].isText) label += L"  — 그림 자막, 지원 안 함";
+            AppendMenuW(subs, MF_STRING | (tracks[i].isText ? 0 : MF_GRAYED), ID_MENU_SUB_TRACK_BASE + i, label.c_str());
+            if (g_subTrack == i) checkedId = ID_MENU_SUB_TRACK_BASE + i;
+        }
+        if (!g_subExtPath.empty()) {
+            std::wstring name = g_subExtPath.substr(g_subExtPath.find_last_of(L"\\/") + 1);
+            AppendMenuW(subs, MF_STRING, ID_MENU_SUB_EXT, (L"외부:  " + name).c_str());
+            if (g_subTrack == -1) checkedId = ID_MENU_SUB_EXT;
+        }
+        if (tracks.empty() && g_subExtPath.empty())
+            AppendMenuW(subs, MF_STRING | MF_GRAYED, 0, L"(자막 없음)");
+        if (checkedId)   // 지금 쓰는 자막에 ● 표시 (꺼져 있어도 어떤 자막인지 보이게)
+            CheckMenuRadioItem(subs, checkedId, checkedId, checkedId, MF_BYCOMMAND);
+        AppendMenuW(subs, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(subs, MF_STRING, ID_MENU_SUB_OPEN, L"자막 파일 열기...");
+    }
+    AppendMenuW(m, MF_POPUP | media, (UINT_PTR)subs, L"자막");
 
     HMENU speed = CreatePopupMenu();
     int checked = -1;
@@ -642,12 +778,18 @@ static void OpenPath(HWND hWnd, const std::wstring& path) {
     g_subtitles.clear();
     g_subCurrent.clear();
     g_subOffset = 0.0;  // 자막 싱크 초기화
+    g_subTrack = -2;
+    g_subExtPath.clear();
     {
         const std::wstring subPath = FindSubtitleForVideo(path);
-        if (!subPath.empty())
+        if (!subPath.empty()) {
             g_subtitles = LoadSubtitleFile(subPath);
-        else if (g_player.subtitleStreamCount() > 0)
-            StartEmbeddedSubtitleLoad(hWnd, path);
+            if (!g_subtitles.empty()) { g_subTrack = -1; g_subExtPath = subPath; }
+        }
+        if (g_subTrack == -2) {
+            const int track = PickDefaultTrack();
+            if (track >= 0) SelectEmbeddedTrack(hWnd, track, false);
+        }
     }
 
     // 챕터 로드
@@ -1055,6 +1197,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             ofn.nMaxFile    = MAX_PATH;
             ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
             if (GetOpenFileNameW(&ofn)) LoadExternalSubtitle(srtPath);
+        } else if (id == ID_MENU_SUB_NEXT) {
+            if (HasMedia()) CycleSubtitleTrack(hWnd);
+        } else if (id == ID_MENU_SUB_EXT) {
+            if (!g_subExtPath.empty()) LoadExternalSubtitle(g_subExtPath);
+        } else if (id >= ID_MENU_SUB_TRACK_BASE && id < ID_MENU_SUB_TRACK_BASE + SUB_TRACK_MAX) {
+            SelectEmbeddedTrack(hWnd, id - ID_MENU_SUB_TRACK_BASE, true);
         } else if (id == ID_MENU_SUB_TOGGLE) {
             if (g_subtitles.empty()) {
                 g_osd.Show(L"자막 없음");
@@ -1202,6 +1350,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         else if (wParam == 'V') {
             PostMessage(hWnd, WM_COMMAND, MAKEWPARAM(ID_MENU_SUB_TOGGLE, 0), 0);
+        }
+        else if (wParam == 'L') {
+            PostMessage(hWnd, WM_COMMAND, MAKEWPARAM(ID_MENU_SUB_NEXT, 0), 0);
         }
         else if (wParam == 'A') {
             PostMessage(hWnd, WM_COMMAND, MAKEWPARAM(ID_BTN_A, BN_CLICKED), 0);

@@ -209,9 +209,43 @@ bool Decoder::open(const std::wstring& path) {
 
 	// 자막 스트림 목록 수집
 	m_subtitleStreamIndices.clear();
+	m_subtitleTracks.clear();
+	auto tagW = [](AVDictionary* md, const char* key) {
+		std::wstring w;
+		AVDictionaryEntry* t = av_dict_get(md, key, nullptr, 0);
+		if (t && t->value) {
+			int n = MultiByteToWideChar(CP_UTF8, 0, t->value, -1, nullptr, 0);
+			if (n > 1) { w.resize(n - 1); MultiByteToWideChar(CP_UTF8, 0, t->value, -1, w.data(), n); }
+		}
+		return w;
+	};
 	for (unsigned i = 0; i < m_fmtCtx->nb_streams; ++i) {
-		if (m_fmtCtx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE)
-			m_subtitleStreamIndices.push_back((int)i);
+		AVStream* st = m_fmtCtx->streams[i];
+		if (st->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
+		m_subtitleStreamIndices.push_back((int)i);
+		SubtitleTrackInfo ti;
+		ti.streamIndex = (int)i;
+		ti.language    = tagW(st->metadata, "language");
+		if (ti.language == L"und") ti.language.clear();
+		ti.title       = tagW(st->metadata, "title");
+		ti.isDefault   = (st->disposition & AV_DISPOSITION_DEFAULT) != 0;
+		ti.isForced    = (st->disposition & AV_DISPOSITION_FORCED) != 0;
+		switch (st->codecpar->codec_id) {
+		case AV_CODEC_ID_SUBRIP: case AV_CODEC_ID_TEXT: ti.codec = L"SRT"; break;
+		case AV_CODEC_ID_ASS:    case AV_CODEC_ID_SSA:  ti.codec = L"ASS"; break;
+		case AV_CODEC_ID_MOV_TEXT:                      ti.codec = L"TX3G"; break;
+		case AV_CODEC_ID_WEBVTT:                        ti.codec = L"WebVTT"; break;
+		case AV_CODEC_ID_HDMV_PGS_SUBTITLE:             ti.codec = L"PGS"; break;
+		case AV_CODEC_ID_DVD_SUBTITLE:                  ti.codec = L"VobSub"; break;
+		case AV_CODEC_ID_DVB_SUBTITLE:                  ti.codec = L"DVB"; break;
+		default: {
+			const char* n = avcodec_get_name(st->codecpar->codec_id);
+			ti.codec.assign(n, n + strlen(n));
+		}
+		}
+		const AVCodecDescriptor* desc = avcodec_descriptor_get(st->codecpar->codec_id);
+		ti.isText = !(desc && (desc->props & AV_CODEC_PROP_BITMAP_SUB));
+		m_subtitleTracks.push_back(std::move(ti));
 	}
 
 	// 챕터 목록 수집
