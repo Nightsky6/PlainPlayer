@@ -15,6 +15,7 @@
 #include <string>
 #include <algorithm>
 #include <vector>
+#include <memory>
 #include <sstream>
 #include <timeapi.h>
 
@@ -47,6 +48,7 @@
 #define ID_MENU_SHORTCUTS    440 // 단축키 목록
 #define WM_UPDATE_UI    (WM_USER + 1)
 #define WM_UPDATE_SUB   (WM_USER + 2)  // 자막 갱신
+#define WM_SUBS_LOADED  (WM_USER + 3)  // 내장 자막 읽기 결과 (wParam=세대 번호, lParam=new std::vector<SubtitleEntry>* — 받는 쪽이 해제)
 
 // 자막 메뉴 ID
 #define ID_MENU_SUB_OPEN   301
@@ -86,7 +88,14 @@ static std::vector<SubtitleEntry> g_subtitles;
 static bool        g_subEnabled  = true;   // 자막 표시 여부
 static std::wstring g_subCurrent;           // 현재 표시 중인 자막 텍스트
 static double       g_subOffset = 0.0;    // 자막 싱크 오프셋(초). + = 늦춤, − = 당김
-static HFONT        g_hFontSub   = nullptr; // 자막 폰트
+static ui::LayeredSurface g_subSurf;       // 자막 그리기 표면 (Direct2D)
+static int          g_subAreaW = 0;        // 자막을 놓을 영역: 창 너비
+static int          g_subAreaH = 0;        //   〃          : 컨트롤바 위까지의 높이
+static int          g_subFontPx = 32;      // 자막 글자 크기 (px)
+// 내장 자막은 파일을 따로 열어 백그라운드 스레드에서 읽는다 (재생과 독립, 큰 파일도 UI가 멈추지 않음)
+static std::thread       g_subThread;
+static std::atomic<bool> g_subCancel{ false };
+static std::atomic<int>  g_subGen{ 0 };      // 파일을 바꾸면 증가 → 이전 파일의 늦은 결과는 버림
 
 // 챕터 정보
 static std::vector<ChapterInfo> g_chapters;
@@ -156,15 +165,10 @@ static void PushBarState() {
 static void LayoutSubtitleWindow() {
     if (!g_hSubWnd || !g_hMain) return;
     RECT rc; GetClientRect(g_hMain, &rc);
-    const int W = rc.right, H = rc.bottom;
-    const int vidH = std::max(1, H - (g_ctrlVisible ? g_bar.HeightPx() * 3 / 5 : 0));
-    SetWindowPos(g_hSubWnd, nullptr, 0, 0, W, vidH, SWP_NOZORDER | SWP_NOACTIVATE);
-    // 폰트 크기를 창 높이에 비례 (4.5%)
-    if (g_hFontSub) { DeleteObject(g_hFontSub); g_hFontSub = nullptr; }
-    const int fontSize = std::max(16, H * 45 / 1000);
-    g_hFontSub = CreateFontW(fontSize, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"맑은 고딕");
+    g_subAreaW = rc.right;
+    g_subAreaH = std::max(1, (int)rc.bottom - (g_ctrlVisible ? g_bar.HeightPx() * 3 / 5 : 0));
+    g_subFontPx = std::max(16, (int)rc.bottom * 45 / 1000);   // 글자 크기는 창 높이의 4.5%
+    // (자막 창 자체의 위치·크기는 DrawSubtitle에서 글자 높이에 맞춰 정함)
     g_subCurrent = L"\x1";   // 다음 갱신 때 강제로 다시 그리기
     PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
 }
@@ -380,6 +384,48 @@ static void ShowSubOffsetOsd() {
     g_osd.Show(buf);
 }
 
+// 내장 자막 백그라운드 읽기 중단 (다른 파일을 열거나 외부 자막을 불러올 때, 종료할 때)
+static void StopEmbeddedSubtitleLoad() {
+    g_subGen.fetch_add(1);            // 이미 보낸 결과도 무시되도록
+    g_subCancel.store(true);
+    if (g_subThread.joinable()) g_subThread.join();
+    g_subCancel.store(false);
+}
+
+// 내장 자막(첫 번째 트랙)을 백그라운드에서 읽기 시작. 읽는 도중에도 1.5초마다 중간 결과를 보내
+// 영상 앞부분 자막은 전체 스캔이 끝나기 전에 바로 보이게 한다.
+static void StartEmbeddedSubtitleLoad(HWND hWnd, const std::wstring& videoPath) {
+    StopEmbeddedSubtitleLoad();
+    const int gen = g_subGen.load();
+    g_subThread = std::thread([hWnd, videoPath, gen]() {
+        auto post = [&](const std::vector<SubtitleEntry>& v) {
+            auto* copy = new std::vector<SubtitleEntry>(v);
+            if (!PostMessage(hWnd, WM_SUBS_LOADED, (WPARAM)gen, (LPARAM)copy)) delete copy;
+        };
+        std::vector<SubtitleEntry> all = ParseEmbeddedFile(videoPath, 0, g_subCancel, post);
+        if (!g_subCancel.load()) post(all);
+    });
+}
+
+// 외부 자막 파일 불러오기 (열기 대화상자·끌어다 놓기)
+static void LoadExternalSubtitle(const std::wstring& path) {
+    StopEmbeddedSubtitleLoad();       // 내장 자막을 읽던 중이면 중단 (외부 자막이 우선)
+    std::vector<SubtitleEntry> subs = LoadSubtitleFile(path);
+    std::wstring name = path;
+    const size_t slash = name.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) name = name.substr(slash + 1);
+    if (subs.empty()) {
+        g_osd.Show(L"자막을 읽지 못했습니다  ·  " + name);
+        return;
+    }
+    g_subtitles  = std::move(subs);
+    g_subCurrent = L"\x1";
+    g_subEnabled = true;
+    if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
+    g_osd.Show(L"자막 불러옴  ·  " + name);
+    PushBarState();
+}
+
 // 재생 위치 저장/불러오기
 // ──────────────────────────────────────────────
 
@@ -545,9 +591,9 @@ static void OpenPath(HWND hWnd, const std::wstring& path) {
             g_player.seek(g_abA);
             return;
         }
-        // 자막 갱신 (UI 스레드에서 처리) — 100ms 스로틀 유지
+        // 자막 갱신 (UI 스레드에서 처리) — 40ms 간격으로 확인
         auto now = std::chrono::steady_clock::now();
-        if (now - g_lastUIUpdate >= std::chrono::milliseconds(100)) {
+        if (now - g_lastUIUpdate >= std::chrono::milliseconds(40)) {   // 자막 표시 지연 최대 ~40ms
             g_lastUIUpdate = now;
             if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
         }
@@ -591,21 +637,17 @@ static void OpenPath(HWND hWnd, const std::wstring& path) {
     g_player.play();
     SetTimer(g_hMain, TIMER_SEEK, SEEK_INTERVAL_MS, nullptr);
 
-    // 자막 자동 로드: 외부 SRT 우선, 없으면 내장 자막 스트림 사용
+    // 자막 자동 로드: 같은 이름의 외부 자막(.ko.srt, .smi, .ass …) 우선, 없으면 내장 자막
+    StopEmbeddedSubtitleLoad();
     g_subtitles.clear();
     g_subCurrent.clear();
     g_subOffset = 0.0;  // 자막 싱크 초기화
     {
-        std::wstring srtPath = path;
-        size_t dot = srtPath.find_last_of(L'.');
-        if (dot != std::wstring::npos) srtPath = srtPath.substr(0, dot);
-        srtPath += L".srt";
-        if (GetFileAttributesW(srtPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            g_subtitles = ParseSRT(srtPath);
-        } else if (g_player.subtitleStreamCount() > 0) {
-            // 외부 SRT 없을 때 내장 자막 스트림 디코딩 (첫 번째 트랙)
-            g_subtitles = g_player.extractEmbeddedSubtitles(0);
-        }
+        const std::wstring subPath = FindSubtitleForVideo(path);
+        if (!subPath.empty())
+            g_subtitles = LoadSubtitleFile(subPath);
+        else if (g_player.subtitleStreamCount() > 0)
+            StartEmbeddedSubtitleLoad(hWnd, path);
     }
 
     // 챕터 로드
@@ -663,116 +705,67 @@ static void ToggleFullscreen(HWND hWnd) {
 // ──────────────────────────────────────────────
 // 자막 오버레이 창 프로시저
 // ──────────────────────────────────────────────
+// 자막 창은 화면 전체가 아니라 자막 글자 주변 띠만큼의 크기로 두고, 바뀔 때만 다시 그린다.
+// (예전처럼 창 전체를 매번 그리면 4K·고배율 화면에서 자막이 바뀔 때마다 수천만 픽셀을 처리함)
 static void DrawSubtitle(HWND hWnd, const std::wstring& text) {
-    if (text.empty()) {
-        // 자막 없으면 투명하게 비움
-        HDC hdc = GetDC(hWnd);
-        RECT rc; GetClientRect(hWnd, &rc);
-        HBRUSH br = CreateSolidBrush(RGB(0, 0, 0)); // colorkey 색
-        FillRect(hdc, &rc, br);
-        DeleteObject(br);
-        ReleaseDC(hWnd, hdc);
-        // UpdateLayeredWindow로 완전 투명
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 0, AC_SRC_ALPHA };
-        UpdateLayeredWindow(hWnd, nullptr, nullptr, nullptr, nullptr, nullptr, 0, &bf, ULW_ALPHA);
+    if (text.empty() || g_subAreaW <= 0) {
+        if (IsWindowVisible(hWnd)) ShowWindow(hWnd, SW_HIDE);
         return;
     }
+    const UINT  dpi = GetDpiForWindow(hWnd);
+    const float toDip = 96.0f / dpi;
+    const float fontDip = g_subFontPx * toDip;
 
-    RECT rc; GetClientRect(hWnd, &rc);
-    int W = rc.right, H = rc.bottom;
-    if (W <= 0 || H <= 0) return;
-
-    HDC hdcScreen = GetDC(nullptr);
-    HDC hdc = CreateCompatibleDC(hdcScreen);
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth       = W;
-    bmi.bmiHeader.biHeight      = -H; // top-down
-    bmi.bmiHeader.biPlanes      = 1;
-    bmi.bmiHeader.biBitCount    = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP hBmp = CreateDIBSection(hdcScreen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!hBmp) {
-        DeleteDC(hdc);
-        ReleaseDC(nullptr, hdcScreen);
-        return;
-    }
-    HBITMAP hOld = (HBITMAP)SelectObject(hdc, hBmp);
-
-    // 투명 배경 (alpha=0)
-    memset(bits, 0, (size_t)W * H * 4);
-
-    if (g_hFontSub) SelectObject(hdc, g_hFontSub);
-    SetBkMode(hdc, TRANSPARENT);
-
-    // 글자 크기 측정
-    int margin = W / 20;
-    RECT measRc = { margin, 0, W - margin, H };
-    DrawTextW(hdc, text.c_str(), -1, &measRc,
-        DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
-    int textH = measRc.bottom - measRc.top;
-    int textW = measRc.right  - measRc.left;
-
-    // 하단 중앙 배치 (하단에서 8% 위)
-    int baseY = H - textH - H / 12;
-    int baseX = (W - textW) / 2;
-    RECT drawRc = { baseX, baseY, baseX + textW, baseY + textH };
-
-    // 외곽선 (검은색, alpha=200): 상하좌우 각 2px
-    // RGB(0,0,0) 대신 RGB(1,1,1) 사용 — 순수 검정은 "빈 픽셀"과 구분이 안 돼
-    // 아래 alpha 루프의 (r|g2|b) != 0 조건을 통과시키기 위함.
-    // Pre-multiplied 계산 후 (0,0,0,200)이 되므로 시각적으로 동일한 검정 외곽선.
-    int offsets[][2] = { {-2,0},{2,0},{0,-2},{0,2},{-2,-2},{2,-2},{-2,2},{2,2} };
-    SetTextColor(hdc, RGB(1, 1, 1));
-    for (auto& o : offsets) {
-        RECT oRc = { drawRc.left + o[0], drawRc.top + o[1],
-                     drawRc.right + o[0], drawRc.bottom + o[1] };
-        DrawTextW(hdc, text.c_str(), -1, &oRc, DT_CENTER | DT_WORDBREAK);
-    }
-
-    // 본문 (흰색)
-    SetTextColor(hdc, RGB(255, 255, 255));
-    DrawTextW(hdc, text.c_str(), -1, &drawRc, DT_CENTER | DT_WORDBREAK);
-
-    // DIBSection alpha 채널 설정: GDI DrawText는 alpha=0으로 두므로 직접 설정
-    // 외곽선 픽셀 (R≤1): alpha=200, 본문 흰색 픽셀 (R=255): alpha=230
-    // pre-multiplied alpha 적용
-    if (bits) {
-        BYTE* p = (BYTE*)bits;
-        for (int i = 0; i < W * H; i++) {
-            BYTE b  = p[i * 4 + 0];
-            BYTE g2 = p[i * 4 + 1];
-            BYTE r  = p[i * 4 + 2];
-            if (r == 255 && g2 == 255 && b == 255) {
-                // 본문 흰색 — alpha 230
-                const BYTE a = 230;
-                p[i * 4 + 0] = (BYTE)(b  * a / 255);
-                p[i * 4 + 1] = (BYTE)(g2 * a / 255);
-                p[i * 4 + 2] = (BYTE)(r  * a / 255);
-                p[i * 4 + 3] = a;
-            } else if (r != 0 || g2 != 0 || b != 0) {
-                // 외곽선 (RGB(1,1,1) → 검정처럼 표시) — alpha 200
-                const BYTE a = 200;
-                p[i * 4 + 0] = 0;
-                p[i * 4 + 1] = 0;
-                p[i * 4 + 2] = 0;
-                p[i * 4 + 3] = a;
-            }
+    static ComPtr<IDWriteTextFormat> fmt;
+    static float fmtSize = 0;
+    if (!fmt || fmtSize != fontDip) {
+        // 공용 MakeFont는 한 줄·세로 가운데 정렬용이라 자막용 서식은 따로 만듦 (위쪽 정렬 + 자동 줄바꿈)
+        fmt.Reset();
+        if (SUCCEEDED(ui::DWrite()->CreateTextFormat(L"맑은 고딕", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontDip, L"ko-kr", &fmt))) {
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         }
+        fmtSize = fontDip;
     }
+    if (!fmt) return;
 
-    // UpdateLayeredWindow로 투명 합성
-    POINT ptSrc = { 0, 0 };
-    SIZE  szWnd = { W, H };
-    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    UpdateLayeredWindow(hWnd, hdcScreen, nullptr, &szWnd, hdc, &ptSrc, 0, &bf, ULW_ALPHA);
+    // 글자 배치 (좌우 5% 여백 안에서 자동 줄바꿈)
+    const float areaW  = g_subAreaW * toDip;
+    const float margin = areaW * 0.05f;
+    const float boxW   = std::max(50.0f, areaW - margin * 2);
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(ui::DWrite()->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt.Get(),
+                                              boxW, 100000.0f, &layout))) return;
+    layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, fontDip * 1.25f, fontDip * 0.98f);
+    DWRITE_TEXT_METRICS tm{};
+    layout->GetMetrics(&tm);
 
-    SelectObject(hdc, hOld);
-    DeleteObject(hBmp);
-    DeleteDC(hdc);
-    ReleaseDC(nullptr, hdcScreen);
+    const float outline = std::max(1.5f, fontDip * 0.07f);     // 외곽선 두께
+    const float pad     = outline * 2 + 2;
+    const int   bandH   = std::min(g_subAreaH, ui::Px(tm.height + pad * 2, dpi));
+    const int   y       = std::max(0, g_subAreaH - g_subAreaH / 14 - bandH);   // 아래에서 약 7% 위
+
+    ID2D1RenderTarget* rt = g_subSurf.Begin(g_subAreaW, bandH, dpi);
+    if (!rt) return;
+    ComPtr<ID2D1SolidColorBrush> br;
+    rt->CreateSolidColorBrush(ui::Rgba(0x000000, 0.55f), &br);
+    if (br) {
+        const D2D1_POINT_2F o{ margin, pad };
+        // 외곽선: 같은 글자를 둘레 16방향으로 조금씩 밀어 검게 겹쳐 그림 (밝은 장면에서도 읽히게)
+        for (int i = 0; i < 16; i++) {
+            const float ang = i * 3.14159265f / 8;
+            rt->DrawTextLayout({ o.x + outline * cosf(ang), o.y + outline * sinf(ang) }, layout.Get(), br.Get());
+        }
+        // 본문
+        br->SetColor(ui::Rgba(0xFFFFFF));
+        rt->DrawTextLayout(o, layout.Get(), br.Get());
+    }
+    g_subSurf.End();
+    SetWindowPos(hWnd, nullptr, 0, y, g_subAreaW, bandH, SWP_NOZORDER | SWP_NOACTIVATE);
+    g_subSurf.Present(hWnd);
+    if (!IsWindowVisible(hWnd)) ShowWindow(hWnd, SW_SHOWNA);
 }
 
 LRESULT CALLBACK SubWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -783,8 +776,7 @@ LRESULT CALLBACK SubWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         else {
             double pos = g_player.position();
-            const wchar_t* t = GetSubtitleAt(g_subtitles, pos - g_subOffset);  // ← 오프셋 적용
-            std::wstring cur(t ? t : L"");
+            const std::wstring cur = GetSubtitleAt(g_subtitles, pos - g_subOffset);  // 싱크 오프셋 적용
             if (cur != g_subCurrent) {
                 g_subCurrent = cur;
                 DrawSubtitle(hWnd, g_subCurrent);
@@ -916,9 +908,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         g_hSubWnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
             L"PPSubWnd", nullptr,
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-            0, 0, 1280, 720, hWnd, nullptr, g_hInst, nullptr);
-        SetLayeredWindowAttributes(g_hSubWnd, 0, 0, LWA_ALPHA); // 초기 투명
+            WS_CHILD | WS_CLIPSIBLINGS,              // 자막이 있을 때만 보임
+            0, 0, 1, 1, hWnd, nullptr, g_hInst, nullptr);
+        // 주의: 여기서 SetLayeredWindowAttributes를 부르면 이후 UpdateLayeredWindow가
+        // 전부 실패해 자막이 영영 보이지 않는다 (예전 버그). 내용은 DrawSubtitle이 채움.
 
         // ── 컨트롤바 · 화면 알림 ──
         g_bar.Create(hWnd, g_hInst);
@@ -1057,18 +1050,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             OPENFILENAMEW ofn{};
             ofn.lStructSize = sizeof(ofn);
             ofn.hwndOwner   = hWnd;
-            ofn.lpstrFilter = L"자막 파일\0*.srt\0모든 파일\0*.*\0";
+            ofn.lpstrFilter = L"자막 파일 (srt, smi, ass)\0*.srt;*.smi;*.sami;*.ass;*.ssa\0모든 파일\0*.*\0";
             ofn.lpstrFile   = srtPath;
             ofn.nMaxFile    = MAX_PATH;
             ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-            if (GetOpenFileNameW(&ofn)) {
-                g_subtitles  = ParseSRT(srtPath);
-                g_subCurrent = L"\x1";
-                g_subEnabled = true;
-                if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
-                g_osd.Show(g_subtitles.empty() ? L"자막을 읽지 못했습니다" : L"자막 불러옴");
-                PushBarState();
-            }
+            if (GetOpenFileNameW(&ofn)) LoadExternalSubtitle(srtPath);
         } else if (id == ID_MENU_SUB_TOGGLE) {
             if (g_subtitles.empty()) {
                 g_osd.Show(L"자막 없음");
@@ -1139,6 +1125,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_UPDATE_UI:
         PushBarState();
         return 0;
+
+    case WM_SUBS_LOADED: {
+        // 백그라운드에서 읽은 내장 자막 (중간 결과 또는 최종 결과)
+        std::unique_ptr<std::vector<SubtitleEntry>> subs(reinterpret_cast<std::vector<SubtitleEntry>*>(lParam));
+        if ((int)wParam == g_subGen.load()) {    // 그 사이 다른 파일을 열었으면 버림
+            const bool first = g_subtitles.empty() && !subs->empty();
+            g_subtitles = std::move(*subs);
+            g_subCurrent = L"\x1";
+            if (g_hSubWnd) PostMessage(g_hSubWnd, WM_UPDATE_SUB, 0, 0);
+            if (first) PushBarState();           // CC 아이콘 활성화
+        }
+        return 0;
+    }
 
     case WM_MOUSEMOVE:
         NoteActivity();
@@ -1306,18 +1305,24 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         WCHAR path[MAX_PATH] = {};
         DragQueryFileW((HDROP)wParam, 0, path, MAX_PATH);
         DragFinish((HDROP)wParam);
-        OpenPath(hWnd, path);
+        if (IsSubtitleFile(path)) {
+            // 자막 파일은 지금 영상의 자막으로 (동영상으로 열면 재생 중인 영상이 닫힘)
+            if (HasMedia()) LoadExternalSubtitle(path);
+            else            g_osd.Show(L"먼저 동영상을 열어 주세요");
+        } else {
+            OpenPath(hWnd, path);
+        }
         return 0;
     }
 
     case WM_DESTROY:
         KillTimer(hWnd, TIMER_HIDE);
         KillTimer(hWnd, TIMER_SEEK);
+        StopEmbeddedSubtitleLoad();
         // 종료 전 현재 재생 위치 저장
         if (!g_currentPath.empty())
             ResumePosSave(g_currentPath, g_player.position(), g_player.duration());
         g_player.close();
-        if (g_hFontSub) { DeleteObject(g_hFontSub); g_hFontSub = nullptr; }
         PostQuitMessage(0);
         return 0;
     }

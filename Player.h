@@ -57,10 +57,8 @@ public:
 
 	// 내장 자막 스트림 정보
 	int subtitleStreamCount() const { return m_decoder.subtitleStreamCount(); }
-	// 내장 자막 스트림을 디코딩해 반환 (open() 이후, play() 이전에 호출 권장)
-	std::vector<SubtitleEntry> extractEmbeddedSubtitles(int track = 0) const {
-		return ParseEmbedded(m_decoder.formatContext(), m_decoder.subtitleStreamIndex(track));
-	}
+	// (내장 자막 내용은 ParseEmbeddedFile()로 파일을 따로 열어 백그라운드에서 읽는다.
+	//  재생 중인 디코더의 파일 핸들을 같이 쓰면 재생 스레드와 충돌하기 때문)
 	// 챕터 정보
 	int chapterCount() const { return m_decoder.chapterCount(); }
 	const ChapterInfo& chapterAt(int idx) const { return m_decoder.chapterAt(idx); }
