@@ -381,6 +381,40 @@ std::wstring FindSubtitleForVideo(const std::wstring& videoPath) {
 	return {};
 }
 
+// ─────────────────────────── 그림 자막 ───────────────────────────
+
+static void RleEncode(const uint8_t* src, int w, int h, int stride, std::vector<uint8_t>& out) {
+	out.clear();
+	for (int y = 0; y < h; y++) {
+		const uint8_t* row = src + (size_t)y * stride;
+		for (int x = 0; x < w; ) {
+			const uint8_t v = row[x];
+			int n = 1;
+			while (x + n < w && n < 255 && row[x + n] == v) n++;
+			out.push_back((uint8_t)n);
+			out.push_back(v);
+			x += n;
+		}
+	}
+}
+
+void DecodeSubtitleRect(const SubtitleImage::Rect& r, std::vector<uint32_t>& out) {
+	// 팔레트를 미리 premultiplied BGRA로
+	uint32_t pal[256];
+	for (int i = 0; i < 256; i++) {
+		const uint32_t c = r.palette[i];
+		const uint32_t a = c >> 24;
+		const uint32_t R = ((c >> 16) & 0xFF) * a / 255, G = ((c >> 8) & 0xFF) * a / 255, B = (c & 0xFF) * a / 255;
+		pal[i] = (a << 24) | (R << 16) | (G << 8) | B;
+	}
+	out.assign((size_t)r.w * r.h, 0);
+	size_t o = 0;
+	for (size_t i = 0; i + 1 < r.rle.size() && o < out.size(); i += 2) {
+		const uint32_t c = pal[r.rle[i + 1]];
+		for (int k = 0; k < r.rle[i] && o < out.size(); k++) out[o++] = c;
+	}
+}
+
 // ─────────────────────────── 내장 자막 ───────────────────────────
 
 static std::wstring Utf8(const char* s) {
@@ -419,6 +453,9 @@ std::vector<SubtitleEntry> ParseEmbeddedFile(const std::wstring& videoPath, int 
 		if ((int)i != streamIdx) fc->streams[i]->discard = AVDISCARD_ALL;
 
 	const AVRational tb = fc->streams[streamIdx]->time_base;
+	const AVCodecDescriptor* desc = avcodec_descriptor_get(fc->streams[streamIdx]->codecpar->codec_id);
+	const bool bitmapStream = desc && (desc->props & AV_CODEC_PROP_BITMAP_SUB);
+	std::vector<size_t> openImages;   // 끝 시각을 아직 모르는 그림 자막 (다음 장면이 오면 거기서 끝남)
 	AVPacket* pkt = av_packet_alloc();
 	auto lastReport = std::chrono::steady_clock::now();
 	while (!cancel.load() && av_read_frame(fc, pkt) >= 0) {
@@ -429,7 +466,38 @@ std::vector<SubtitleEntry> ParseEmbeddedFile(const std::wstring& videoPath, int 
 				const double pts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts * av_q2d(tb) : 0.0;
 				const double dur = (pkt->duration > 0) ? pkt->duration * av_q2d(tb)
 					: (sub.end_display_time > 0 ? sub.end_display_time / 1000.0 : 3.0);
-				for (unsigned r = 0; r < sub.num_rects; r++) {
+				if (bitmapStream) {
+					// 그림 자막: 한 장면 = 한 항목. PGS는 "지우기" 장면(조각 0개)으로 앞 장면을 끝냄
+					const double start = pts + sub.start_display_time / 1000.0;
+					for (size_t k : openImages)
+						if (result[k].endSec > start) result[k].endSec = start;
+					openImages.clear();
+					auto img = std::make_shared<SubtitleImage>();
+					img->canvasW = ctx->width;
+					img->canvasH = ctx->height;
+					for (unsigned r = 0; r < sub.num_rects; r++) {
+						const AVSubtitleRect* rect = sub.rects[r];
+						if (rect->type != SUBTITLE_BITMAP || rect->w <= 0 || rect->h <= 0 || !rect->data[0] || !rect->data[1])
+							continue;
+						SubtitleImage::Rect ir;
+						ir.x = rect->x; ir.y = rect->y; ir.w = rect->w; ir.h = rect->h;
+						memcpy(ir.palette, rect->data[1], sizeof(uint32_t) * std::min(256, std::max(0, rect->nb_colors)));
+						RleEncode(rect->data[0], rect->w, rect->h, rect->linesize[0], ir.rle);
+						img->rects.push_back(std::move(ir));
+					}
+					if (!img->rects.empty()) {
+						// 끝 시각: 파일에 있으면 그 값, 없으면 다음 장면까지 (최대 10초)
+						const bool knownEnd = sub.end_display_time > sub.start_display_time &&
+						                      sub.end_display_time != UINT32_MAX && sub.end_display_time < 60000;
+						SubtitleEntry e;
+						e.startSec = start;
+						e.endSec   = knownEnd ? pts + sub.end_display_time / 1000.0 : start + 10.0;
+						e.image    = std::move(img);
+						result.push_back(std::move(e));
+						openImages.push_back(result.size() - 1);
+					}
+				}
+				for (unsigned r = 0; !bitmapStream && r < sub.num_rects; r++) {
 					const AVSubtitleRect* rect = sub.rects[r];
 					std::wstring text;
 					if (rect->type == SUBTITLE_ASS && rect->ass) {
@@ -470,6 +538,20 @@ std::vector<SubtitleEntry> ParseEmbeddedFile(const std::wstring& videoPath, int 
 }
 
 // ─────────────────────────── 재생 위치 조회 ───────────────────────────
+
+std::vector<int> GetActiveSubtitles(const std::vector<SubtitleEntry>& subs, double posSec) {
+	std::vector<int> active;
+	int lo = 0, hi = (int)subs.size() - 1, last = -1;
+	while (lo <= hi) {
+		const int mid = (lo + hi) / 2;
+		if (subs[mid].startSec <= posSec) { last = mid; lo = mid + 1; }
+		else hi = mid - 1;
+	}
+	for (int i = last; i >= 0 && i > last - 64; --i)
+		if (posSec < subs[i].endSec) active.push_back(i);
+	std::reverse(active.begin(), active.end());
+	return active;
+}
 
 std::wstring GetSubtitleAt(const std::vector<SubtitleEntry>& subs, double posSec) {
 	if (subs.empty()) return {};

@@ -469,22 +469,23 @@ static std::wstring TrackLabel(int track) {
 static int PickDefaultTrack() {
     const auto& tracks = g_player.subtitleTracks();
     auto isKo = [](const std::wstring& l) { return l == L"kor" || l == L"ko" || l == L"ko-KR"; };
+    // 같은 조건이면 텍스트 자막을 그림 자막보다 먼저 (글자 크기·선명도를 화면에 맞출 수 있음)
     for (int pass = 0; pass < 3; pass++)
-        for (int i = 0; i < (int)tracks.size(); i++) {
-            const auto& t = tracks[i];
-            if (!t.isText || t.isForced) continue;
-            if (pass == 0 && isKo(t.language)) return i;
-            if (pass == 1 && t.isDefault) return i;
-            if (pass == 2) return i;
-        }
-    for (int i = 0; i < (int)tracks.size(); i++) if (tracks[i].isText) return i;   // 강제 자막뿐이면
-    return -2;
+        for (int text = 1; text >= 0; text--)
+            for (int i = 0; i < (int)tracks.size(); i++) {
+                const auto& t = tracks[i];
+                if (t.isForced || (int)t.isText != text) continue;
+                if (pass == 0 && isKo(t.language)) return i;
+                if (pass == 1 && t.isDefault) return i;
+                if (pass == 2) return i;
+            }
+    return tracks.empty() ? -2 : 0;   // 강제 자막뿐이면 첫 트랙
 }
 
 // 내장 트랙으로 바꾸기
 static void SelectEmbeddedTrack(HWND hWnd, int track, bool announce) {
     const auto& tracks = g_player.subtitleTracks();
-    if (track < 0 || track >= (int)tracks.size() || !tracks[track].isText) return;
+    if (track < 0 || track >= (int)tracks.size()) return;
     StopEmbeddedSubtitleLoad();
     g_subtitles.clear();
     g_subCurrent = L"\x1";
@@ -500,7 +501,7 @@ static void SelectEmbeddedTrack(HWND hWnd, int track, bool announce) {
 static void CycleSubtitleTrack(HWND hWnd) {
     std::vector<int> order;
     const auto& tracks = g_player.subtitleTracks();
-    for (int i = 0; i < (int)tracks.size() && i < SUB_TRACK_MAX; i++) if (tracks[i].isText) order.push_back(i);
+    for (int i = 0; i < (int)tracks.size() && i < SUB_TRACK_MAX; i++) order.push_back(i);
     if (!g_subExtPath.empty()) order.push_back(-1);
     if (order.empty()) { g_osd.Show(L"자막 없음"); return; }
     order.push_back(-3);                                     // -3 = 끄기
@@ -641,9 +642,8 @@ static void ShowMainMenu(HWND hWnd, POINT screenPt, bool fromBar) {
         const auto& tracks = g_player.subtitleTracks();
         int checkedId = 0;
         for (int i = 0; i < (int)tracks.size() && i < SUB_TRACK_MAX; i++) {
-            std::wstring label = L"내장 " + std::to_wstring(i + 1) + L":  " + TrackLabel(i);
-            if (!tracks[i].isText) label += L"  — 그림 자막, 지원 안 함";
-            AppendMenuW(subs, MF_STRING | (tracks[i].isText ? 0 : MF_GRAYED), ID_MENU_SUB_TRACK_BASE + i, label.c_str());
+            const std::wstring label = L"내장 " + std::to_wstring(i + 1) + L":  " + TrackLabel(i);
+            AppendMenuW(subs, MF_STRING, ID_MENU_SUB_TRACK_BASE + i, label.c_str());
             if (g_subTrack == i) checkedId = ID_MENU_SUB_TRACK_BASE + i;
         }
         if (!g_subExtPath.empty()) {
@@ -910,6 +910,56 @@ static void DrawSubtitle(HWND hWnd, const std::wstring& text) {
     if (!IsWindowVisible(hWnd)) ShowWindow(hWnd, SW_SHOWNA);
 }
 
+// 그림 자막(PGS 등): 영상 속 위치 그대로, 영상이 그려진 크기에 맞춰 확대·축소해서 표시
+static void DrawSubtitleImages(HWND hWnd, const std::vector<const SubtitleImage*>& images) {
+    RECT rc; GetClientRect(g_hMain, &rc);
+    const int W = rc.right, H = rc.bottom;
+    const int vw = g_player.videoWidth(), vh = g_player.videoHeight();
+    if (W <= 0 || H <= 0 || vw <= 0 || vh <= 0) { ShowWindow(hWnd, SW_HIDE); return; }
+    // 영상이 실제로 그려지는 영역 (VideoRenderer의 레터박스와 같은 계산)
+    const double fit = std::min((double)W / vw, (double)H / vh);
+    const double dw = vw * fit, dh = vh * fit, ox = (W - dw) / 2, oy = (H - dh) / 2;
+
+    struct Item { const SubtitleImage::Rect* r; D2D1_RECT_F dst; };
+    std::vector<Item> items;
+    double L = 1e9, T = 1e9, R = -1e9, B = -1e9;
+    for (const SubtitleImage* img : images) {
+        const double cw = img->canvasW > 0 ? img->canvasW : vw;
+        const double ch = img->canvasH > 0 ? img->canvasH : vh;
+        const double sx = dw / cw, sy = dh / ch;
+        for (const auto& r : img->rects) {
+            D2D1_RECT_F d{ (float)(ox + r.x * sx), (float)(oy + r.y * sy),
+                           (float)(ox + (r.x + r.w) * sx), (float)(oy + (r.y + r.h) * sy) };
+            items.push_back({ &r, d });
+            L = std::min(L, (double)d.left);  T = std::min(T, (double)d.top);
+            R = std::max(R, (double)d.right); B = std::max(B, (double)d.bottom);
+        }
+    }
+    if (items.empty()) { ShowWindow(hWnd, SW_HIDE); return; }
+    const int x0 = std::max(0, (int)std::floor(L)), y0 = std::max(0, (int)std::floor(T));
+    const int x1 = std::min(W, (int)std::ceil(R)),  y1 = std::min(H, (int)std::ceil(B));
+    if (x1 <= x0 || y1 <= y0) { ShowWindow(hWnd, SW_HIDE); return; }
+    // 컨트롤바가 보이면 가리지 않도록 위로 올림
+    const int lift = (y1 > g_subAreaH) ? std::min(y0, y1 - g_subAreaH) : 0;
+
+    ID2D1RenderTarget* rt = g_subSurf.Begin(x1 - x0, y1 - y0, 96);   // 96 DPI → 좌표 = 픽셀
+    if (!rt) return;
+    std::vector<uint32_t> px;
+    for (const Item& it : items) {
+        DecodeSubtitleRect(*it.r, px);
+        ComPtr<ID2D1Bitmap> bmp;
+        const D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(rt->CreateBitmap(D2D1::SizeU(it.r->w, it.r->h), px.data(), it.r->w * 4, bp, &bmp))) continue;
+        const D2D1_RECT_F d{ it.dst.left - x0, it.dst.top - y0, it.dst.right - x0, it.dst.bottom - y0 };
+        rt->DrawBitmap(bmp.Get(), d, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    g_subSurf.End();
+    SetWindowPos(hWnd, nullptr, x0, y0 - lift, x1 - x0, y1 - y0, SWP_NOZORDER | SWP_NOACTIVATE);
+    g_subSurf.Present(hWnd);
+    if (!IsWindowVisible(hWnd)) ShowWindow(hWnd, SW_SHOWNA);
+}
+
 LRESULT CALLBACK SubWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_UPDATE_SUB: {
@@ -917,11 +967,20 @@ LRESULT CALLBACK SubWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (!g_subCurrent.empty()) { g_subCurrent.clear(); DrawSubtitle(hWnd, L""); }
         }
         else {
-            double pos = g_player.position();
-            const std::wstring cur = GetSubtitleAt(g_subtitles, pos - g_subOffset);  // 싱크 오프셋 적용
-            if (cur != g_subCurrent) {
-                g_subCurrent = cur;
-                DrawSubtitle(hWnd, g_subCurrent);
+            const double pos = g_player.position() - g_subOffset;   // 싱크 오프셋 적용
+            const std::vector<int> act = GetActiveSubtitles(g_subtitles, pos);
+            // 바뀌었는지 비교할 열쇠: 텍스트는 내용, 그림은 항목 번호
+            std::wstring key, text;
+            std::vector<const SubtitleImage*> images;
+            for (int i : act) {
+                const SubtitleEntry& e = g_subtitles[i];
+                if (e.image) { images.push_back(e.image.get()); key += L"\x2" + std::to_wstring(i); }
+                else if (!e.text.empty()) { if (!text.empty()) text += L'\n'; text += e.text; key += L"\x3" + e.text; }
+            }
+            if (key != g_subCurrent) {
+                g_subCurrent = key;
+                if (!images.empty()) DrawSubtitleImages(hWnd, images);
+                else                 DrawSubtitle(hWnd, text);
             }
         }
         return 0;

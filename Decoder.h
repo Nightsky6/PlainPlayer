@@ -34,7 +34,7 @@ struct SubtitleTrackInfo {
 	std::wstring language;      // 언어 코드 (kor, eng …). 없으면 빈 문자열
 	std::wstring title;         // 트랙 제목 태그
 	std::wstring codec;         // 형식 이름 (SRT, ASS, PGS …)
-	bool         isText    = true;   // 텍스트 자막인지 (false = 그림 자막: 지원 안 함)
+	bool         isText    = true;   // 텍스트 자막인지 (false = 그림 자막: PGS·VobSub·DVB)
 	bool         isDefault = false;  // 파일에서 "기본" 트랙으로 표시됨
 	bool         isForced  = false;  // "강제" 자막 (외국어 대사 부분만)
 };
