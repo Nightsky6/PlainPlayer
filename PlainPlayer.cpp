@@ -41,6 +41,8 @@
 #define ID_BTN_FULLSCREEN  210
 #define ID_BTN_MORE        211
 #define ID_MENU_SPEED_BASE 420   // 재생 속도 메뉴 (420 ~ 425)
+#define ID_MENU_SPEED_SLOWER 430 // 재생 속도 −0.1
+#define ID_MENU_SPEED_FASTER 431 // 재생 속도 +0.1
 #define WM_UPDATE_UI    (WM_USER + 1)
 #define WM_UPDATE_SUB   (WM_USER + 2)  // 자막 갱신
 
@@ -98,7 +100,10 @@ static bool   g_abActive = false;  // A·B 모두 설정됐을 때 true
 // 재생 속도 단계
 static const double SPEED_STEPS[] = { 0.5, 0.75, 1.0, 1.25, 1.5, 2.0 };
 static const int    SPEED_COUNT   = 6;
-static int          g_speedIdx    = 2; // 기본 1.0x
+static const double SPEED_MIN       = 0.5;  // 측정으로 검증한 범위
+static const double SPEED_MAX       = 2.0;
+static const double SPEED_FINE_STEP = 0.1;  // X / C: 0.1배씩 (팟플레이어 방식)
+static double       g_speed         = 1.0;  // 현재 배속 (단계 사이 값도 가능)
 
 // onProgress UI 갱신 스로틀 타임스탬프
 static std::chrono::steady_clock::time_point g_lastUIUpdate{};
@@ -133,7 +138,7 @@ static void PushBarState() {
     s.dur           = g_player.duration();
     s.volume        = g_volume;
     s.muted         = g_muted;
-    s.speed         = SPEED_STEPS[g_speedIdx];
+    s.speed         = g_speed;
     s.abA           = g_abA;
     s.abB           = g_abActive ? g_abB : -1.0;
     s.subsAvailable = !g_subtitles.empty();
@@ -180,14 +185,26 @@ static void NoteActivity() {
     if (g_hMain) SetTimer(g_hMain, TIMER_HIDE, HIDE_DELAY_MS, nullptr);
 }
 
-// 배속 인덱스를 적용 (버튼 클릭·단축키·메뉴 공용)
-static void ApplySpeedIndex(int idx) {
-    g_speedIdx = std::clamp(idx, 0, SPEED_COUNT - 1);
-    const double spd = SPEED_STEPS[g_speedIdx];
+// 배속 적용 (버튼·단축키·메뉴 공용).
+// 0.01 단위로 반올림해 0.1씩 더하고 빼도 부동소수 오차가 쌓이지 않게 한다.
+static void ApplySpeed(double spd) {
+    spd = std::clamp(std::round(spd * 100.0) / 100.0, SPEED_MIN, SPEED_MAX);
+    g_speed = spd;
     g_player.setSpeed(spd);
-    WCHAR txt[32]; swprintf_s(txt, L"재생 속도  %.2gx", spd);
+    WCHAR txt[32]; swprintf_s(txt, L"재생 속도  %.3gx", spd);
     g_osd.Show(txt);
     PushBarState();
+}
+
+// 현재 배속의 바로 위/아래 기본 단계 (단계 사이 값이면 그 방향의 가장 가까운 단계)
+static double NextSpeedStep(bool up) {
+    if (up) {
+        for (double s : SPEED_STEPS) if (s > g_speed + 1e-6) return s;
+        return SPEED_STEPS[SPEED_COUNT - 1];
+    }
+    for (int i = SPEED_COUNT - 1; i >= 0; --i)
+        if (SPEED_STEPS[i] < g_speed - 1e-6) return SPEED_STEPS[i];
+    return SPEED_STEPS[0];
 }
 
 static void DoSeekTo(double sec) {
@@ -460,12 +477,26 @@ static void ShowMainMenu(HWND hWnd, POINT screenPt, bool fromBar) {
         ID_MENU_SUB_TOGGLE, L"자막 표시\tV");
 
     HMENU speed = CreatePopupMenu();
+    int checked = -1;
+    for (int i = 0; i < SPEED_COUNT; i++)
+        if (std::abs(SPEED_STEPS[i] - g_speed) < 1e-6) checked = i;
+    if (checked < 0) {   // 단계 사이 값(X/C로 조절)이면 맨 위에 현재 값 표시
+        WCHAR cur[32]; swprintf_s(cur, L"현재  %.3gx", g_speed);
+        AppendMenuW(speed, MF_STRING | MF_GRAYED, 0, cur);
+        AppendMenuW(speed, MF_SEPARATOR, 0, nullptr);
+    }
     for (int i = 0; i < SPEED_COUNT; i++) {
-        WCHAR t[16]; swprintf_s(t, L"%.2gx", SPEED_STEPS[i]);
+        WCHAR t[48];
+        if (SPEED_STEPS[i] == 1.0) swprintf_s(t, L"%.3gx (보통)\tZ", SPEED_STEPS[i]);
+        else                       swprintf_s(t, L"%.3gx", SPEED_STEPS[i]);
         AppendMenuW(speed, MF_STRING, ID_MENU_SPEED_BASE + i, t);
     }
-    CheckMenuRadioItem(speed, ID_MENU_SPEED_BASE, ID_MENU_SPEED_BASE + SPEED_COUNT - 1,
-        ID_MENU_SPEED_BASE + g_speedIdx, MF_BYCOMMAND);
+    if (checked >= 0)
+        CheckMenuRadioItem(speed, ID_MENU_SPEED_BASE, ID_MENU_SPEED_BASE + SPEED_COUNT - 1,
+            ID_MENU_SPEED_BASE + checked, MF_BYCOMMAND);
+    AppendMenuW(speed, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(speed, MF_STRING, ID_MENU_SPEED_SLOWER, L"느리게  −0.1\tX");
+    AppendMenuW(speed, MF_STRING, ID_MENU_SPEED_FASTER, L"빠르게  +0.1\tC");
     AppendMenuW(m, MF_POPUP | media, (UINT_PTR)speed, L"재생 속도");
     AppendMenuW(m, MF_STRING | media, IDM_CAPTURE, L"화면 캡처 저장...\tCtrl+S");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -538,7 +569,7 @@ static void OpenPath(HWND hWnd, const std::wstring& path) {
     g_abA = -1.0; g_abB = -1.0; g_abActive = false;
 
     // 속도 1.0x 로 초기화 — play() 전에 설정해야 재생 시작 직후 큐 flush가 발생하지 않음
-    g_speedIdx = 2;
+    g_speed = 1.0;
     g_player.setSpeed(1.0);
     g_player.setVolume(g_muted ? 0.0 : g_volume / 100.0);
     g_prebuffering.store(true);
@@ -1032,7 +1063,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 L"← →\t5초 이동  (Shift: 챕터 이동)\n"
                 L"↑ ↓ · 휠\t볼륨\n"
                 L"M\t음소거\n"
-                L"[ ]  < >\t재생 속도\n"
+                L"[ ]  < >\t재생 속도 한 단계 느리게 / 빠르게\n"
+                L"X / C\t0.1배씩 느리게 / 빠르게\n"
+                L"Z · Backspace\t보통 속도 (1.0x)로\n"
                 L", .\t프레임 단위 이동 (일시정지 중)\n"
                 L"A / B\t구간 반복 시작점 / 끝점\n"
                 L"V\t자막 켜기·끄기\n"
@@ -1084,9 +1117,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             PushBarState();
         } else if (id == ID_BTN_SPEED) {
             // 클릭: 다음 단계, 마지막 단계에서는 처음으로 순환
-            ApplySpeedIndex((g_speedIdx + 1) % SPEED_COUNT);
+            ApplySpeed(g_speed >= SPEED_MAX - 1e-6 ? SPEED_STEPS[0] : NextSpeedStep(true));
         } else if (id >= ID_MENU_SPEED_BASE && id < ID_MENU_SPEED_BASE + SPEED_COUNT) {
-            ApplySpeedIndex(id - ID_MENU_SPEED_BASE);
+            ApplySpeed(SPEED_STEPS[id - ID_MENU_SPEED_BASE]);
+        } else if (id == ID_MENU_SPEED_SLOWER || id == ID_MENU_SPEED_FASTER) {
+            ApplySpeed(g_speed + (id == ID_MENU_SPEED_FASTER ? SPEED_FINE_STEP : -SPEED_FINE_STEP));
         } else if (id == ID_BTN_AB) {
             // 시작점 → 끝점 → 해제 순환
             if (g_abA < 0.0)       PostMessage(hWnd, WM_COMMAND, ID_BTN_A, 0);
@@ -1233,19 +1268,27 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         }
         else if (wParam == VK_OEM_PERIOD) {
             // Shift + . (>) : 배속 증가 / . : 다음 프레임 (일시정지 중)
-            if (shift) ApplySpeedIndex(g_speedIdx + 1);
+            if (shift) ApplySpeed(NextSpeedStep(true));
             else if (g_player.state() == PlayerState::Paused) { g_player.stepForward(); g_dispPos = g_player.position(); PushBarState(); }
         }
         else if (wParam == VK_OEM_COMMA) {
             // Shift + , (<) : 배속 감소 / , : 이전 프레임 (일시정지 중)
-            if (shift) ApplySpeedIndex(g_speedIdx - 1);
+            if (shift) ApplySpeed(NextSpeedStep(false));
             else if (g_player.state() == PlayerState::Paused) { g_player.stepBackward(); g_dispPos = g_player.position(); PushBarState(); }
         }
         else if (wParam == VK_OEM_4) {
-            ApplySpeedIndex(g_speedIdx - 1);   // '[' : 배속 감소
+            ApplySpeed(NextSpeedStep(false));  // '[' : 한 단계 느리게
         }
         else if (wParam == VK_OEM_6) {
-            ApplySpeedIndex(g_speedIdx + 1);   // ']' : 배속 증가
+            ApplySpeed(NextSpeedStep(true));   // ']' : 한 단계 빠르게
+        }
+        else if ((wParam == VK_BACK || wParam == 'Z') && HasMedia()) {
+            // Backspace(mpv) · Z(팟플레이어): 보통 속도(1.0x)로 한 번에 복귀
+            ApplySpeed(1.0);
+        }
+        else if ((wParam == 'X' || wParam == 'C') && HasMedia()) {
+            // X / C (팟플레이어): 0.1배씩 느리게 / 빠르게
+            ApplySpeed(g_speed + (wParam == 'C' ? SPEED_FINE_STEP : -SPEED_FINE_STEP));
         }
         else if (wParam == 'H') {
             // H: 자막 0.1초 늦춤 (Shift+H: 싱크 초기화)

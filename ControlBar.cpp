@@ -198,7 +198,7 @@ std::wstring ControlBar::TooltipText(Elem e) const {
 	case Elem::Stop:       return L"정지";
 	case Elem::Mute:       return m_st.muted ? L"음소거 해제 (M)" : L"음소거 (M)";
 	case Elem::Volume:     { wchar_t b[48]; swprintf_s(b, L"볼륨 %d%%  (↑↓ · 휠)", m_st.volume); return b; }
-	case Elem::Speed:      return L"재생 속도 — 클릭: 다음 단계  ([ ])";
+	case Elem::Speed:      return L"재생 속도 — 클릭: 다음 단계 ([ ])  ·  X / C: 0.1배씩  ·  Z: 보통 속도";
 	case Elem::AB:
 		if (m_st.abA < 0)  return L"구간 반복: 시작점 지정 (A)";
 		if (m_st.abB < 0)  return L"구간 반복: 끝점 지정 (B)";
@@ -408,7 +408,7 @@ void ControlBar::Render() {
 		}
 		case Elem::Speed: {
 			hoverBg(h.e, h.r, true);
-			wchar_t b[16]; swprintf_s(b, L"%.2gx", m_st.speed);
+			wchar_t b[16]; swprintf_s(b, L"%.3gx", m_st.speed);
 			text(b, FontPill(), h.r, m_st.speed != 1.0 ? Rgba(color::AccentHi) : Rgba(color::Text));
 			break;
 		}
