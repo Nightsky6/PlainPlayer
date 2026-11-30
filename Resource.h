@@ -6,7 +6,6 @@
 
 #define IDR_MAINFRAME			128
 #define IDD_PLAINPLAYER_DIALOG	102
-#define IDD_ABOUTBOX			103
 #define IDM_ABOUT				104
 #define IDM_EXIT				105
 #define IDM_OPEN				106

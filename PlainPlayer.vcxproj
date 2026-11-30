@@ -183,6 +183,9 @@
     <ClInclude Include="SubtitleParser.h" />
     <ClInclude Include="targetver.h" />
     <ClInclude Include="VideoRenderer.h" />
+    <ClInclude Include="UiGfx.h" />
+    <ClInclude Include="ControlBar.h" />
+    <ClInclude Include="Osd.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="AudioPlayer.cpp" />
@@ -191,6 +194,9 @@
     <ClCompile Include="Player.cpp" />
     <ClCompile Include="SubtitleParser.cpp" />
     <ClCompile Include="VideoRenderer.cpp" />
+    <ClCompile Include="UiGfx.cpp" />
+    <ClCompile Include="ControlBar.cpp" />
+    <ClCompile Include="Osd.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="PlainPlayer.rc" />
